@@ -1,0 +1,230 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'config.dart';
+import 'protocol.dart';
+
+/// Phone-side recording file (PBR1): the DATA notifications exactly as they
+/// arrived, so nothing is lost or re-quantized.
+///
+///   "PBR1" | u32 header length | header JSON (utf-8)
+///   then per notification: u32 phone ms since start | u16 length | payload
+///
+/// A file cut short (app killed) still reads up to the last whole record.
+abstract final class Pbr {
+  static const magic = [0x50, 0x42, 0x52, 0x31];
+  static const ext = '.pbr';
+}
+
+final class RecordingHeader {
+  final DateTime startedAt;
+  final String device, name;
+  final PaddleConfig config;
+  const RecordingHeader({required this.startedAt, required this.device, required this.name, required this.config});
+
+  Map<String, Object> toJson() => {
+    'format': 'PBR1',
+    'started_at': startedAt.toUtc().toIso8601String(),
+    'device': device,
+    'name': name,
+    'config': config.toJson(),
+  };
+
+  static RecordingHeader fromJson(Map<String, Object?> j) => RecordingHeader(
+    startedAt: DateTime.tryParse(j['started_at'] as String? ?? '')?.toLocal() ?? DateTime(1970),
+    device: j['device'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+    config: PaddleConfig.fromJson((j['config'] as Map?)?.cast<String, Object?>() ?? const {}),
+  );
+}
+
+/// Appends notifications to a PBR1 file. Not thread-safe; one writer.
+final class RecordingWriter {
+  final File file;
+  final RecordingHeader header;
+  final IOSink _sink;
+  final Stopwatch _clock = Stopwatch();
+  int samples = 0, packets = 0, bytes = 0;
+  bool _closed = false;
+
+  RecordingWriter._(this.file, this.header, this._sink);
+
+  static Future<RecordingWriter> create(File file, RecordingHeader header) async {
+    await file.parent.create(recursive: true);
+    final sink = file.openWrite();
+    final h = utf8.encode(jsonEncode(header.toJson()));
+    final len = ByteData(4)..setUint32(0, h.length, Endian.little);
+    sink.add(Pbr.magic);
+    sink.add(len.buffer.asUint8List());
+    sink.add(h);
+    final w = RecordingWriter._(file, header, sink);
+    w.bytes = 8 + h.length;
+    w._clock.start();
+    return w;
+  }
+
+  Duration get elapsed => _clock.elapsed;
+
+  void add(Uint8List packet) {
+    if (_closed || packet.length < PaddlePacket.header) return;
+    final rec = ByteData(6)
+      ..setUint32(0, _clock.elapsedMilliseconds, Endian.little)
+      ..setUint16(4, packet.length, Endian.little);
+    _sink.add(rec.buffer.asUint8List());
+    _sink.add(packet);
+    packets++;
+    samples += packet[2];
+    bytes += 6 + packet.length;
+  }
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    _clock.stop();
+    await _sink.flush();
+    await _sink.close();
+  }
+}
+
+/// A whole recording decoded into column arrays.
+final class RecordingData {
+  final RecordingHeader header;
+
+  /// Seconds since the first sample (board clock, wrap-corrected).
+  final Float64List t;
+  final Uint16List seq;
+
+  /// Raw counts, channel-major: raw[c * length + i].
+  final Int16List raw;
+  final Uint8List flags;
+
+  /// Samples the board numbered but the phone never got (BLE losses).
+  final int missing;
+
+  /// Times the board restarted its counter (a parameter changed).
+  final int restarts;
+  final bool truncated;
+
+  RecordingData(this.header, this.t, this.seq, this.raw, this.flags, this.missing, this.restarts, this.truncated);
+
+  int get length => t.length;
+  Duration get duration => Duration(microseconds: length == 0 ? 0 : (t.last * 1e6).round());
+  int rawAt(int channel, int i) => raw[channel * length + i];
+  double value(int channel, int i) => rawAt(channel, i) * header.config.scales.factor(channel);
+  bool has(int channel, int i) {
+    final f = flags[i];
+    return channel < 3 ? f & 2 != 0 : channel < 9 ? f & 4 != 0 : f & 8 != 0;
+  }
+
+  static RecordingHeader readHeader(Uint8List bytes) {
+    if (bytes.length < 8 || !_isPbr(bytes)) throw const PaddleFormatException('不是 PBR1 录制文件');
+    final hl = ByteData.sublistView(bytes).getUint32(4, Endian.little);
+    if (8 + hl > bytes.length) throw const PaddleFormatException('文件头不完整');
+    return RecordingHeader.fromJson((jsonDecode(utf8.decode(bytes.sublist(8, 8 + hl))) as Map).cast());
+  }
+
+  static bool _isPbr(Uint8List b) => b[0] == 0x50 && b[1] == 0x42 && b[2] == 0x52 && b[3] == 0x31;
+
+  static RecordingData decode(Uint8List bytes) {
+    final header = readHeader(bytes);
+    final bd = ByteData.sublistView(bytes);
+    var o = 8 + bd.getUint32(4, Endian.little);
+    final samples = <PaddleSample>[];
+    var truncated = false;
+    while (o < bytes.length) {
+      if (o + 6 > bytes.length) {
+        truncated = true;
+        break;
+      }
+      final len = bd.getUint16(o + 4, Endian.little);
+      if (o + 6 + len > bytes.length) {
+        truncated = true;
+        break;
+      }
+      try {
+        samples.addAll(PaddlePacket.decode(Uint8List.sublistView(bytes, o + 6, o + 6 + len)));
+      } on PaddleFormatException {
+        truncated = true;
+      }
+      o += 6 + len;
+    }
+    final n = samples.length;
+    final t = Float64List(n), seq = Uint16List(n), raw = Int16List(n * 12), flags = Uint8List(n);
+    final unwrap = TimeUnwrapper();
+    final gaps = SeqGaps();
+    int? t0;
+    for (var i = 0; i < n; i++) {
+      final s = samples[i];
+      gaps.accept(s.seq);
+      final us = unwrap.unwrap(s.tUs);
+      t0 ??= us;
+      t[i] = (us - t0) / 1e6;
+      seq[i] = s.seq;
+      flags[i] = s.flags;
+      for (var c = 0; c < 12; c++) {
+        raw[c * n + i] = s.raw[c];
+      }
+    }
+    return RecordingData(header, t, seq, raw, flags, gaps.missing, gaps.restarts, truncated);
+  }
+
+  /// CSV in physical units. Channels that were off are left empty.
+  void writeCsv(StringSink out) {
+    final c = header.config;
+    out.writeln('# paddle recording "${header.name}" device ${header.device} '
+        'started ${header.startedAt.toIso8601String()}');
+    out.writeln('# rate ${c.rateHz} Hz, hall avg ${c.hallAvg}x range ±${c.hallRangeMt} mT, '
+        'acc ±${c.accFsG} g, gyro ±${c.gyroFsDps} dps, imu odr ${c.imuOdrHz} Hz, ${c.firmware}');
+    out.writeln('# samples $length, missing $missing, counter restarts $restarts${truncated ? ', file truncated' : ''}');
+    out.writeln(['t_s', 'seq', ...Channels.csvNames, 'hall_crc_ok'].join(','));
+    final s = c.scales;
+    final k = List.generate(12, s.factor);
+    final row = StringBuffer();
+    for (var i = 0; i < length; i++) {
+      row.clear();
+      row.write(t[i].toStringAsFixed(6));
+      row.write(',');
+      row.write(seq[i]);
+      for (var ch = 0; ch < 12; ch++) {
+        row.write(',');
+        if (has(ch, i)) row.write(_fmt(raw[ch * length + i] * k[ch], ch));
+      }
+      row.write(',');
+      if (flags[i] & 2 != 0) row.write(flags[i] & 1);
+      out.writeln(row);
+    }
+  }
+
+  static String _fmt(double v, int ch) => v.toStringAsFixed(ch < 3 ? 4 : ch < 6 ? 5 : ch < 9 ? 3 : 2);
+}
+
+/// Counts lost samples from the u16 per-sample counter. A jump back to 0 is
+/// the board restarting its counter (any parameter change), not a loss.
+final class SeqGaps {
+  int? _next;
+  int missing = 0, restarts = 0;
+
+  /// Returns the number of samples skipped before [seq] (0 when in order).
+  int accept(int seq) {
+    final next = _next;
+    var lost = 0;
+    if (next != null && seq != next) {
+      final d = (seq - next) & 0xFFFF;
+      if (seq == 0 || d >= 0x8000) {
+        restarts++;
+      } else {
+        lost = d;
+        missing += d;
+      }
+    }
+    _next = (seq + 1) & 0xFFFF;
+    return lost;
+  }
+
+  void restart() => _next = null;
+  void reset() {
+    _next = null;
+    missing = 0;
+    restarts = 0;
+  }
+}

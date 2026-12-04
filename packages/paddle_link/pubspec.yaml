@@ -1,0 +1,16 @@
+name: paddle_link
+description: "Phone receiver for the paddle Hall board bench firmware paddle_bench - live Hall, IMU and mag stream, console parameters, phone-side recordings."
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: '>=3.9.0 <4.0.0'
+  flutter: '>=3.35.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  universal_ble: 1.2.0
+  link_core:
+    path: ../link_core
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

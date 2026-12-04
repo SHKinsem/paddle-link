@@ -1,0 +1,203 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:paddle_link/paddle_link.dart';
+
+PaddleSample sample(int seq, int tUs, {int flags = 0x0F, int base = 0}) =>
+    PaddleSample(seq, tUs, Int16List.fromList(List.generate(12, (c) => base + c * 100 - 600)), flags);
+
+final class FakeTransport implements PaddleTransport {
+  final consoleCtl = StreamController<Uint8List>.broadcast(sync: true);
+  final dataCtl = StreamController<Uint8List>.broadcast(sync: true);
+  final gone = Completer<void>();
+  final sent = <String>[];
+  String Function(String cmd) reply = (c) => 'ok';
+  Uint8List statsBytes = Uint8List(52);
+
+  @override
+  Stream<Uint8List> get console => consoleCtl.stream;
+  @override
+  Stream<Uint8List> get data => dataCtl.stream;
+  @override
+  Future<void> get disconnected => gone.future;
+  @override
+  Future<void> writeConsole(Uint8List bytes) async {
+    final cmd = String.fromCharCodes(bytes).trim();
+    sent.add(cmd);
+    scheduleMicrotask(() => consoleCtl.add(Uint8List.fromList('${reply(cmd)}\r\n'.codeUnits)));
+  }
+
+  @override
+  Future<Uint8List> readStats() async => statsBytes;
+  @override
+  Future<void> close() async {
+    if (!gone.isCompleted) gone.complete();
+  }
+}
+
+const statusV2 = [
+  'cfg rate 500 Hz, spi 4000 kHz, timing precise, acq on, stream on, tx 4 dBm',
+  'pwr hall on, imu on, mag off, nor on (last apply ok), usb yes',
+  'ble connected, mtu 247, interval 12 x1.25 ms',
+  'rng hall avg 8x range 75 mT, acc 4 g, gyro 500 dps, odr 833 Hz, fw paddle_bench 0.2',
+  'stats frames 10, late 0, maxLate 3 us, acq avg 120 max 140 us, ringDrop 0, notifyFail 0, hallCrc 0, sent 10, uptime 5 s',
+];
+
+void main() {
+  test('packet round trip and flags', () {
+    final s = [sample(65534, 100), sample(65535, 1100, flags: 0x06), sample(0, 2100)];
+    final p = PaddlePacket.encode(s);
+    expect(p.length, 4 + 3 * 29);
+    final d = PaddlePacket.decode(p);
+    expect(d.map((e) => e.seq), [65534, 65535, 0]);
+    expect(d[1].tUs, 1100);
+    expect(d[1].raw, s[1].raw);
+    expect(d[1].magOn, isFalse);
+    expect(d[1].has(9), isFalse);
+    expect(d[1].has(4), isTrue);
+    expect(() => PaddlePacket.decode(Uint8List.sublistView(p, 0, 40)), throwsA(isA<PaddleFormatException>()));
+  });
+
+  test('stats decode', () {
+    final b = ByteData(52);
+    for (var i = 0; i < 11; i++) {
+      b.setUint32(4 * i, i + 1, Endian.little);
+    }
+    b.setUint16(44, 1000, Endian.little);
+    b.setUint16(46, 8000, Endian.little);
+    b.setUint16(48, 247, Endian.little);
+    b.setUint16(50, 12, Endian.little);
+    final s = PaddleStats.decode(b.buffer.asUint8List());
+    expect(s.frames, 1);
+    expect(s.uptimeMs, 11);
+    expect(s.rateHz, 1000);
+    expect(s.spiKhz, 8000);
+    expect(s.mtu, 247);
+    expect(s.intervalMs, 15);
+  });
+
+  test('status parse v0.2 and v0.1', () {
+    final c = PaddleConfig.parseStatus(statusV2);
+    expect(c.rateHz, 500);
+    expect(c.spiKhz, 4000);
+    expect(c.txDbm, 4);
+    expect(c.magOn, isFalse);
+    expect(c.usbPowered, isTrue);
+    expect(c.hasRanges, isTrue);
+    expect(c.hallAvg, 8);
+    expect(c.hallRangeMt, 75);
+    expect(c.accFsG, 4);
+    expect(c.gyroFsDps, 500);
+    expect(c.imuOdrHz, 833);
+    expect(c.firmware, 'paddle_bench 0.2');
+    final old = PaddleConfig.parseStatus(statusV2.where((l) => !l.startsWith('rng')));
+    expect(old.hasRanges, isFalse);
+    expect(old.hallRangeMt, 150);
+    expect(old.accFsG, 16);
+    expect(PaddleConfig.fromJson(c.toJson()).hallRangeMt, 75);
+  });
+
+  test('unit scales', () {
+    const s = Scales();
+    expect(s.hall * 32768, closeTo(150, 1e-9));
+    expect(s.acc * 2049, closeTo(1.0, 0.001)); // 0.488 mg/LSB
+    expect(s.gyro, closeTo(0.07, 1e-12));
+    expect(const Scales(gyroFsDps: 125).gyro, closeTo(0.004375, 1e-12));
+    expect(s.factor(10), 0.15);
+  });
+
+  test('sequence gaps vs counter restarts', () {
+    final g = SeqGaps();
+    for (final s in [10, 11, 14, 15, 0, 1, 2]) {
+      g.accept(s);
+    }
+    expect(g.missing, 2);
+    expect(g.restarts, 1);
+    final w = SeqGaps();
+    for (final s in [65534, 65535, 0, 1]) {
+      w.accept(s);
+    }
+    expect(w.missing, 0);
+    expect(w.restarts, 0);
+  });
+
+  test('time unwrap', () {
+    final u = TimeUnwrapper();
+    expect(u.unwrap(0xFFFFFF00), 0xFFFFFF00);
+    expect(u.unwrap(0x10), 0x100000010);
+  });
+
+  test('live buffer ring and lowerBound', () {
+    final b = LiveBuffer(5);
+    for (var i = 0; i < 8; i++) {
+      b.add(sample(i, 1000000 + i * 10000));
+    }
+    expect(b.length, 5);
+    expect(b.t(0), closeTo(0.03, 1e-9));
+    expect(b.latestT, closeTo(0.07, 1e-9));
+    expect(b.lowerBound(0.05), 2);
+    expect(b.raw(4, 1), -500);
+  });
+
+  test('recording write/read/csv incl. truncated tail', () async {
+    final dir = await Directory.systemTemp.createTemp('pbr');
+    final cfg = PaddleConfig.parseStatus(statusV2);
+    final w = await RecordingWriter.create(
+      File('${dir.path}/a.pbr'),
+      RecordingHeader(startedAt: DateTime(2026, 12, 4, 10), device: 'PADDLE-BENCH', name: 'test', config: cfg),
+    );
+    w.add(PaddlePacket.encode([sample(0, 0), sample(1, 2000)]));
+    w.add(PaddlePacket.encode([sample(3, 6000, flags: 0x06)])); // one lost, mag off
+    await w.close();
+    expect(w.samples, 3);
+    final bytes = await w.file.readAsBytes();
+    final d = RecordingData.decode(bytes);
+    expect(d.length, 3);
+    expect(d.missing, 1);
+    expect(d.header.name, 'test');
+    expect(d.header.config.hallRangeMt, 75);
+    expect(d.t[2], closeTo(0.006, 1e-9));
+    expect(d.has(9, 2), isFalse);
+    expect(d.value(0, 0), closeTo(-600 * 75 / 32768, 1e-9));
+    final csv = StringBuffer();
+    d.writeCsv(csv);
+    final lines = csv.toString().trim().split('\n');
+    expect(lines[3], startsWith('t_s,seq,hall_x_mT'));
+    expect(lines.length, 4 + 3);
+    expect(lines.last.split(',').sublist(11, 14), ['', '', '']); // mag empty, not zero
+    final cut = RecordingData.decode(Uint8List.sublistView(bytes, 0, bytes.length - 10));
+    expect(cut.truncated, isTrue);
+    expect(cut.length, 2);
+    await dir.delete(recursive: true);
+  });
+
+  test('session reads config, counts data, blocks params while recording', () async {
+    final t = FakeTransport();
+    t.reply = (c) => c == 'status' ? statusV2.join('\r\n') : (c.startsWith('bogus') ? 'error: try help' : 'ok');
+    final s = PaddleSession(t, deviceName: 'PADDLE-BENCH');
+    await s.start();
+    expect(s.config.rateHz, 500);
+    t.dataCtl.add(PaddlePacket.encode([sample(0, 0), sample(1, 2000), sample(5, 10000)]));
+    expect(s.received, 3);
+    expect(s.gaps.missing, 3);
+    expect(await s.setRate(200), isTrue);
+    expect(t.sent, containsAllInOrder(['rate 200', 'status']));
+    expect(await s.command('bogus'), isFalse);
+    expect(s.lastError, contains('error'));
+    expect(s.zeroHall(), isTrue);
+    expect(s.hallZero![0], -600);
+    final dir = await Directory.systemTemp.createTemp('pbr');
+    await s.startRecording(dir, '');
+    expect(await s.setRate(100), isFalse);
+    expect(s.lastError, contains('录制中'));
+    t.dataCtl.add(PaddlePacket.encode([sample(0, 0)]));
+    final f = await s.stopRecording();
+    expect(RecordingData.decode(await f!.readAsBytes()).length, 1);
+    await t.close();
+    await Future<void>.delayed(Duration.zero);
+    expect(s.connected, isFalse);
+    s.dispose();
+    await dir.delete(recursive: true);
+  });
+}
