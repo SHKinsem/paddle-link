@@ -232,6 +232,12 @@ void main() {
     expect(s.lastError, contains('error'));
     expect(s.zeroHall(), isTrue);
     expect(s.hallZero![0], -600);
+    // Only Z converted (paddle_bench 0.3 `hallaxes z`): zeroing still works on Z.
+    s.clearHallZero();
+    s.live.clear();
+    t.dataCtl.add(PaddlePacket.encode([sample(6, 12000, flags: 0x0F | 0x10 | 0x20)]));
+    expect(s.zeroHall(), isTrue);
+    expect(s.hallZero, [0.0, 0.0, -400.0]);
     final dir = await Directory.systemTemp.createTemp('pbr');
     await s.startRecording(dir, '');
     expect(await s.setRate(100), isFalse);

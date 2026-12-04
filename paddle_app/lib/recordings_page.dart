@@ -195,15 +195,16 @@ class _ViewerPageState extends State<ViewerPage> {
   /// Mean of the first 0.5 s of Hall data: the zero point for "去零点".
   static List<double>? _firstHallMean(RecordingData d) {
     final sum = [0.0, 0.0, 0.0];
-    var n = 0;
+    final n = [0, 0, 0];
     for (var i = 0; i < d.length && d.t[i] <= 0.5; i++) {
-      if (!d.has(0, i)) continue;
       for (var c = 0; c < 3; c++) {
+        if (!d.has(c, i)) continue;
         sum[c] += d.rawAt(c, i);
+        n[c]++;
       }
-      n++;
     }
-    return n == 0 ? null : [for (final s in sum) s / n];
+    if (n.every((k) => k == 0)) return null;
+    return [for (var c = 0; c < 3; c++) n[c] == 0 ? 0.0 : sum[c] / n[c]];
   }
 
   /// Mean and standard deviation of Hall channel [c] inside the visible time

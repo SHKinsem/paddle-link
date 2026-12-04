@@ -208,17 +208,18 @@ final class PaddleSession extends ChangeNotifier {
   bool zeroHall({double seconds = 0.5}) {
     if (live.length == 0) return false;
     final from = live.lowerBound(live.latestT - seconds);
+    // Per axis: with paddle_bench 0.3 any subset of the axes may be converted.
     final sum = [0.0, 0.0, 0.0];
-    var n = 0;
+    final n = [0, 0, 0];
     for (var i = from; i < live.length; i++) {
-      if (!live.has(i, 0)) continue;
       for (var c = 0; c < 3; c++) {
+        if (!live.has(i, c)) continue;
         sum[c] += live.raw(i, c);
+        n[c]++;
       }
-      n++;
     }
-    if (n == 0) return false;
-    hallZero = [for (final s in sum) s / n];
+    if (n.every((k) => k == 0)) return false;
+    hallZero = [for (var c = 0; c < 3; c++) n[c] == 0 ? 0.0 : sum[c] / n[c]];
     notifyListeners();
     return true;
   }
