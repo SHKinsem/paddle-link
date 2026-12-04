@@ -43,6 +43,9 @@ final class FakeTransport implements PaddleTransport {
 
 void main() {
   testWidgets('live page draws, params change the rate', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
     final t = FakeTransport();
     final s = PaddleSession(t, deviceName: 'PADDLE-BENCH');
     unawaited(s.start());
@@ -79,6 +82,29 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('→ rate 500'), findsOneWidget);
+
+    // Landscape on the curve tab: curves only, no app bar.
+    await tester.tap(find.text('曲线'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    tester.view.physicalSize = const Size(2400, 1080);
+    tester.view.devicePixelRatio = 2.5;
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(AppBar), findsNothing);
+    expect(find.byTooltip('回到竖屏'), findsOneWidget);
+    // More data while landscape (dense: many samples per pixel).
+    for (var k = 20; k < 400; k++) {
+      t.dataCtl.add(PaddlePacket.encode([
+        for (var i = 0; i < 5; i++)
+          PaddleSample(k * 5 + i, (k * 5 + i) * 2000,
+              Int16List.fromList(List.generate(12, (c) => (1000 * math.sin((k * 5 + i) / 10 + c)).round())), 0x0F),
+      ]));
+    }
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.takeException(), isNull);
+    tester.view.physicalSize = const Size(1080, 2400);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(AppBar), findsOneWidget);
 
     await t.close();
     await tester.pump(const Duration(milliseconds: 200));

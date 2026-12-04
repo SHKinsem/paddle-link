@@ -125,8 +125,10 @@ class _ScanPageState extends State<ScanPage> {
             ListTile(
               leading: const Icon(Icons.sensors),
               title: Text(d.name ?? '(无名称)'),
-              subtitle: Text('${d.deviceId}   信号 ${d.rssi ?? '?'} dBm'
-                  '${(d.name ?? '').startsWith('PADDLE-LAB') ? '\nTDMA 实验固件，没有曲线数据，需要先刷 paddle_bench' : ''}'),
+              subtitle: Text(
+                '${d.deviceId}   信号 ${d.rssi ?? '?'} dBm'
+                '${(d.name ?? '').startsWith('PADDLE-LAB') ? '\nTDMA 实验固件，没有曲线数据，需要先刷 paddle_bench' : ''}',
+              ),
               isThreeLine: (d.name ?? '').startsWith('PADDLE-LAB'),
               trailing: _connecting == d.deviceId
                   ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))

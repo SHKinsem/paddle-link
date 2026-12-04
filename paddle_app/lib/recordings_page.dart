@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:paddle_link/paddle_link.dart';
 import 'package:share_plus/share_plus.dart';
 import 'chart.dart';
+import 'device_page.dart' show setLandscape;
 import 'store.dart';
 
 class RecordingsPage extends StatefulWidget {
@@ -30,7 +31,12 @@ class _RecordingsPageState extends State<RecordingsPage> {
     setState(() => _busy = '正在生成 CSV…');
     try {
       final csv = await RecordingStore.exportCsv(r.file);
-      await SharePlus.instance.share(ShareParams(files: [XFile(csv.path, mimeType: 'text/csv')], subject: r.title));
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(csv.path, mimeType: 'text/csv')],
+          subject: r.title,
+        ),
+      );
     } catch (e) {
       _snack('导出失败：$e');
     } finally {
@@ -40,7 +46,10 @@ class _RecordingsPageState extends State<RecordingsPage> {
 
   Future<void> _shareRaw(SavedRecording r) async {
     await SharePlus.instance.share(
-      ShareParams(files: [XFile(r.file.path, mimeType: 'application/octet-stream')], subject: r.title),
+      ShareParams(
+        files: [XFile(r.file.path, mimeType: 'application/octet-stream')],
+        subject: r.title,
+      ),
     );
   }
 
@@ -92,47 +101,51 @@ class _RecordingsPageState extends State<RecordingsPage> {
     final items = _items;
     return Scaffold(
       appBar: AppBar(title: const Text('已保存的曲线')),
-      body: Column(children: [
-        if (_busy != null) ...[const LinearProgressIndicator(), Text(_busy!)],
-        Expanded(
-          child: items == null
-              ? const Center(child: CircularProgressIndicator())
-              : items.isEmpty
-              ? const Center(child: Text('还没有录制。连上板子后点右上角红点开始录。'))
-              : ListView.separated(
-                  itemCount: items.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (_, i) {
-                    final r = items[i];
-                    final h = r.header;
-                    return ListTile(
-                      title: Text(r.title),
-                      subtitle: Text(h == null
-                          ? '文件头损坏，${_size(r.bytes)}'
-                          : '${_date(h.startedAt)}  ${h.config.rateHz} Hz  约 ${(r.approxSamples / math.max(1, h.config.rateHz)).toStringAsFixed(0)} 秒  ${_size(r.bytes)}'),
-                      onTap: h == null
-                          ? null
-                          : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ViewerPage(saved: r))),
-                      trailing: PopupMenuButton<String>(
-                        onSelected: (v) => switch (v) {
-                          'csv' => _exportCsv(r),
-                          'raw' => _shareRaw(r),
-                          'rename' => _rename(r),
-                          'delete' => _delete(r),
-                          _ => null,
-                        },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'csv', child: Text('导出 CSV（发到微信/邮箱/文件）')),
-                          PopupMenuItem(value: 'raw', child: Text('分享原始文件 .pbr')),
-                          PopupMenuItem(value: 'rename', child: Text('重命名')),
-                          PopupMenuItem(value: 'delete', child: Text('删除')),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-        ),
-      ]),
+      body: Column(
+        children: [
+          if (_busy != null) ...[const LinearProgressIndicator(), Text(_busy!)],
+          Expanded(
+            child: items == null
+                ? const Center(child: CircularProgressIndicator())
+                : items.isEmpty
+                ? const Center(child: Text('还没有录制。连上板子后点右上角红点开始录。'))
+                : ListView.separated(
+                    itemCount: items.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (_, i) {
+                      final r = items[i];
+                      final h = r.header;
+                      return ListTile(
+                        title: Text(r.title),
+                        subtitle: Text(
+                          h == null
+                              ? '文件头损坏，${_size(r.bytes)}'
+                              : '${_date(h.startedAt)}  ${h.config.rateHz} Hz  约 ${(r.approxSamples / math.max(1, h.config.rateHz)).toStringAsFixed(0)} 秒  ${_size(r.bytes)}',
+                        ),
+                        onTap: h == null
+                            ? null
+                            : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ViewerPage(saved: r))),
+                        trailing: PopupMenuButton<String>(
+                          onSelected: (v) => switch (v) {
+                            'csv' => _exportCsv(r),
+                            'raw' => _shareRaw(r),
+                            'rename' => _rename(r),
+                            'delete' => _delete(r),
+                            _ => null,
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: 'csv', child: Text('导出 CSV（发到微信/邮箱/文件）')),
+                            PopupMenuItem(value: 'raw', child: Text('分享原始文件 .pbr')),
+                            PopupMenuItem(value: 'rename', child: Text('重命名')),
+                            PopupMenuItem(value: 'delete', child: Text('删除')),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -150,6 +163,12 @@ class ViewerPage extends StatefulWidget {
 }
 
 class _ViewerPageState extends State<ViewerPage> {
+  @override
+  void dispose() {
+    setLandscape(null);
+    super.dispose();
+  }
+
   RecordingData? _d;
   Object? _error;
   final _shown = <ChartGroup>{ChartGroup.hall, ChartGroup.acc, ChartGroup.gyro};
@@ -203,136 +222,180 @@ class _ViewerPageState extends State<ViewerPage> {
   Widget build(BuildContext context) {
     final d = _d;
     final h = widget.saved.header!;
+    final land = MediaQuery.orientationOf(context) == Orientation.landscape;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.saved.title),
-        actions: [
-          IconButton(
-            tooltip: '看全部',
-            icon: const Icon(Icons.zoom_out_map),
-            onPressed: d == null ? null : () => setState(() {
-              _t0 = 0;
-              _t1 = _total;
-            }),
-          ),
-          IconButton(
-            tooltip: '导出 CSV',
-            icon: const Icon(Icons.ios_share),
-            onPressed: () async {
-              try {
-                final csv = await RecordingStore.exportCsv(widget.saved.file);
-                await SharePlus.instance.share(ShareParams(files: [XFile(csv.path, mimeType: 'text/csv')]));
-              } catch (e) {
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('导出失败：$e')));
-                }
-              }
-            },
-          ),
-        ],
-      ),
+      appBar: land
+          ? null
+          : AppBar(
+              title: Text(widget.saved.title),
+              actions: [
+                IconButton(
+                  tooltip: '横屏看曲线',
+                  icon: const Icon(Icons.screen_rotation),
+                  onPressed: () => setLandscape(true),
+                ),
+                IconButton(
+                  tooltip: '看全部',
+                  icon: const Icon(Icons.zoom_out_map),
+                  onPressed: d == null
+                      ? null
+                      : () => setState(() {
+                          _t0 = 0;
+                          _t1 = _total;
+                        }),
+                ),
+                IconButton(
+                  tooltip: '导出 CSV',
+                  icon: const Icon(Icons.ios_share),
+                  onPressed: () async {
+                    try {
+                      final csv = await RecordingStore.exportCsv(widget.saved.file);
+                      await SharePlus.instance.share(ShareParams(files: [XFile(csv.path, mimeType: 'text/csv')]));
+                    } catch (e) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('导出失败：$e')));
+                      }
+                    }
+                  },
+                ),
+              ],
+            ),
       body: _error != null
           ? Center(child: Text('读不了这个文件：$_error'))
           : d == null
           ? const Center(child: CircularProgressIndicator())
-          : Column(children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                child: Text(
-                  '${_date(h.startedAt)}  ${h.device}  ${h.config.rateHz} Hz  共 ${d.length} 点 '
-                  '${d.duration.inMilliseconds / 1000} 秒  丢失 ${d.missing}'
-                  '${d.truncated ? '  (文件末尾不完整)' : ''}\n'
-                  '霍尔 ±${h.config.hallRangeMt} mT 平均 ${h.config.hallAvg}x，加速度 ±${h.config.accFsG} g，'
-                  '角速度 ±${h.config.gyroFsDps} °/s',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Row(children: [
-                  for (final g in ChartGroup.all)
+          : SafeArea(
+              child: Column(
+                children: [
+                  if (!land)
                     Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: FilterChip(
-                        label: Text(g.name),
-                        selected: _shown.contains(g),
-                        onSelected: (v) => setState(() => v ? _shown.add(g) : _shown.remove(g)),
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                      child: Text(
+                        '${_date(h.startedAt)}  ${h.device}  ${h.config.rateHz} Hz  共 ${d.length} 点 '
+                        '${d.duration.inMilliseconds / 1000} 秒  丢失 ${d.missing}'
+                        '${d.truncated ? '  (文件末尾不完整)' : ''}\n'
+                        '霍尔 ±${h.config.hallRangeMt} mT 平均 ${h.config.hallAvg}x，加速度 ±${h.config.accFsG} g，'
+                        '角速度 ±${h.config.gyroFsDps} °/s',
+                        style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
-                  FilterChip(
-                    label: const Text('霍尔去零点'),
-                    selected: _zeroHall,
-                    onSelected: _zero == null ? null : (v) => setState(() => _zeroHall = v),
-                  ),
-                ]),
-              ),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (ctx, box) => GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onScaleStart: (e) {
-                      _startT0 = _t0;
-                      _startT1 = _t1;
-                      _startX = e.localFocalPoint.dx;
-                    },
-                    onScaleUpdate: (e) => setState(() {
-                      final w = math.max(1.0, box.maxWidth - SeriesPainter.leftPad);
-                      final span0 = _startT1 - _startT0;
-                      final span = (span0 / e.horizontalScale).clamp(0.01, _total);
-                      final fx = ((_startX - SeriesPainter.leftPad) / w).clamp(0.0, 1.0);
-                      final anchor = _startT0 + fx * span0;
-                      final pan = (e.localFocalPoint.dx - _startX) / w * span;
-                      _t0 = anchor - fx * span - pan;
-                      _t1 = _t0 + span;
-                      _clampView();
-                    }),
-                    child: Column(children: [
-                      for (final g in ChartGroup.all.where(_shown.contains))
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(4, 2, 8, 2),
-                            child: Column(children: [
-                              Padding(
-                                padding: const EdgeInsets.only(left: 52),
-                                child: Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: AxisLegend(
-                                    group: g,
-                                    hidden: _hidden[g] ?? const {},
-                                    onToggle: (a) => setState(() {
-                                      final s = _hidden.putIfAbsent(g, () => {});
-                                      s.contains(a) ? s.remove(a) : s.add(a);
-                                    }),
-                                  ),
-                                ),
-                              ),
-                              Expanded(
-                                child: CustomPaint(
-                                  size: Size.infinite,
-                                  painter: SeriesPainter(
-                                    src: RecordingSource(d, hallZero: _zeroHall ? _zero : null),
-                                    group: g,
-                                    hiddenAxes: _hidden[g] ?? const {},
-                                    t0: _t0,
-                                    t1: _t1,
-                                    brightness: Theme.of(context).brightness,
-                                  ),
-                                ),
-                              ),
-                            ]),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(
+                      children: [
+                        for (final g in ChartGroup.all)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: FilterChip(
+                              label: Text(g.name),
+                              selected: _shown.contains(g),
+                              onSelected: (v) => setState(() => v ? _shown.add(g) : _shown.remove(g)),
+                            ),
                           ),
+                        FilterChip(
+                          label: const Text('霍尔去零点'),
+                          selected: _zeroHall,
+                          onSelected: _zero == null ? null : (v) => setState(() => _zeroHall = v),
                         ),
-                    ]),
+                        if (land) ...[
+                          IconButton(
+                            tooltip: '看全部',
+                            icon: const Icon(Icons.zoom_out_map),
+                            onPressed: () => setState(() {
+                              _t0 = 0;
+                              _t1 = _total;
+                            }),
+                          ),
+                          IconButton(
+                            tooltip: '回到竖屏',
+                            icon: const Icon(Icons.stay_current_portrait),
+                            onPressed: () => setLandscape(false),
+                          ),
+                          IconButton(
+                            tooltip: '返回',
+                            icon: const Icon(Icons.close),
+                            onPressed: () => Navigator.pop(context),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
-                ),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (ctx, box) => GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onScaleStart: (e) {
+                          _startT0 = _t0;
+                          _startT1 = _t1;
+                          _startX = e.localFocalPoint.dx;
+                        },
+                        onScaleUpdate: (e) => setState(() {
+                          final w = math.max(1.0, box.maxWidth - SeriesPainter.leftPad);
+                          final span0 = _startT1 - _startT0;
+                          final span = (span0 / e.horizontalScale).clamp(0.01, _total);
+                          final fx = ((_startX - SeriesPainter.leftPad) / w).clamp(0.0, 1.0);
+                          final anchor = _startT0 + fx * span0;
+                          final pan = (e.localFocalPoint.dx - _startX) / w * span;
+                          _t0 = anchor - fx * span - pan;
+                          _t1 = _t0 + span;
+                          _clampView();
+                        }),
+                        child: Column(
+                          children: [
+                            for (final g in ChartGroup.all.where(_shown.contains))
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(4, 2, 8, 2),
+                                  child: Column(
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 52),
+                                        child: Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: AxisLegend(
+                                            group: g,
+                                            hidden: _hidden[g] ?? const {},
+                                            onToggle: (a) => setState(() {
+                                              final s = _hidden.putIfAbsent(g, () => {});
+                                              s.contains(a) ? s.remove(a) : s.add(a);
+                                            }),
+                                          ),
+                                        ),
+                                      ),
+                                      Expanded(
+                                        child: CustomPaint(
+                                          size: Size.infinite,
+                                          painter: SeriesPainter(
+                                            src: RecordingSource(d, hallZero: _zeroHall ? _zero : null),
+                                            group: g,
+                                            hiddenAxes: _hidden[g] ?? const {},
+                                            t0: _t0,
+                                            t1: _t1,
+                                            brightness: Theme.of(context).brightness,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (!land)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                      child: Text(
+                        '双指缩放、单指左右拖动。现在显示 ${_t0.toStringAsFixed(2)}–${_t1.toStringAsFixed(2)} 秒',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                ],
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-                child: Text('双指缩放、单指左右拖动。现在显示 ${_t0.toStringAsFixed(2)}–${_t1.toStringAsFixed(2)} 秒',
-                    style: Theme.of(context).textTheme.bodySmall),
-              ),
-            ]),
+            ),
     );
   }
 }
