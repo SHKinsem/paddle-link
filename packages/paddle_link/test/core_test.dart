@@ -108,13 +108,13 @@ void main() {
   });
 
   test('sequence gaps vs counter restarts', () {
-    final g = SeqGaps();
+    final g = WrappingSequenceTracker();
     for (final s in [10, 11, 14, 15, 0, 1, 2]) {
       g.accept(s);
     }
     expect(g.missing, 2);
     expect(g.restarts, 1);
-    final w = SeqGaps();
+    final w = WrappingSequenceTracker();
     for (final s in [65534, 65535, 0, 1]) {
       w.accept(s);
     }
@@ -192,9 +192,21 @@ void main() {
     await s.startRecording(dir, '');
     expect(await s.setRate(100), isFalse);
     expect(s.lastError, contains('录制中'));
+    await s.rawCommand('hallrange 300');
+    expect(t.sent.last, isNot('hallrange 300'));
+    await s.rawCommand('led red');
+    expect(t.sent.last, 'led red');
     t.dataCtl.add(PaddlePacket.encode([sample(0, 0)]));
     final f = await s.stopRecording();
     expect(RecordingData.decode(await f!.readAsBytes()).length, 1);
+    // A range change drops the live history and the Hall zero point.
+    final before = s.live.length;
+    expect(before, greaterThan(0));
+    t.reply = (c) => c == 'status' ? statusV2.join('\r\n').replaceFirst('range 75 mT', 'range 300 mT') : 'ok';
+    await s.rawCommand('hallrange 300');
+    expect(s.config.hallRangeMt, 300);
+    expect(s.live.length, 0);
+    expect(s.hallZero, isNull);
     await t.close();
     await Future<void>.delayed(Duration.zero);
     expect(s.connected, isFalse);

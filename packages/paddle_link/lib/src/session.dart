@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:link_core/link_core.dart';
 import 'config.dart';
 import 'console.dart';
 import 'live.dart';
@@ -15,7 +16,7 @@ final class PaddleSession extends ChangeNotifier {
   final String deviceName;
   final PaddleConsole console;
   final LiveBuffer live = LiveBuffer(60000);
-  final SeqGaps gaps = SeqGaps();
+  final WrappingSequenceTracker gaps = WrappingSequenceTracker();
   final Duration statsPeriod;
 
   PaddleConfig config = const PaddleConfig();
@@ -112,26 +113,55 @@ final class PaddleSession extends ChangeNotifier {
   }
 
   Future<void> refreshConfig() => _guard(() async {
-    config = await console.status();
+    _applyConfig(await console.status());
   });
 
   /// Sends one console command and re-reads the configuration.
   Future<bool> command(String cmd) => _guard(() async {
-    if (recording && !cmd.startsWith('led ')) {
+    if (recording && !_safeWhileRecording(cmd)) {
       throw const PaddleCommandException('', '录制中不能改参数，先停止录制');
     }
     _log('→ $cmd');
     await console.ask(cmd);
     gaps.restart();
-    config = await console.status();
+    _applyConfig(await console.status());
   });
 
-  /// Raw console line from the console panel (help output etc. just logs).
+  /// While recording only these leave the data unchanged.
+  static bool _safeWhileRecording(String cmd) {
+    final verb = cmd.trim().split(RegExp(r'\s+')).first;
+    return const {'help', 'status', 'led'}.contains(verb);
+  }
+
+  /// Takes a new configuration. When the unit scales changed, samples already
+  /// in the live view (and a Hall zero point in raw counts) would be read
+  /// with the wrong factors, so they are dropped.
+  void _applyConfig(PaddleConfig next) {
+    final a = config.scales, b = next.scales;
+    if (a.hallRangeMt != b.hallRangeMt || a.accFsG != b.accFsG || a.gyroFsDps != b.gyroFsDps) {
+      live.clear();
+      hallZero = null;
+      _log('量程已变，清空了屏幕上的旧曲线');
+    }
+    config = next;
+  }
+
+  /// Raw console line from the console panel. Same recording lock as the
+  /// parameter page; the configuration is re-read after any change.
   Future<void> rawCommand(String cmd) async {
+    if (recording && !_safeWhileRecording(cmd)) {
+      _log('! 录制中只能发 help / status / led，先停止录制');
+      notifyListeners();
+      return;
+    }
     _log('→ $cmd');
     try {
       await console.ask(cmd, until: (l) => l == 'ok' || l.startsWith('stats ') || l.startsWith('reset (stats)'),
           timeout: const Duration(seconds: 3));
+      if (!_safeWhileRecording(cmd) && connected) {
+        gaps.restart();
+        _applyConfig(await console.status());
+      }
     } catch (e) {
       _log('! $e');
     }

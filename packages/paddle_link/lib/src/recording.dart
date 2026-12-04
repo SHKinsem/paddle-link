@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:link_core/link_core.dart';
 import 'config.dart';
 import 'protocol.dart';
 
@@ -156,7 +157,7 @@ final class RecordingData {
     }
     final t = Float64List(n), seq = Uint16List(n), raw = Int16List(n * 12), flags = Uint8List(n);
     final unwrap = TimeUnwrapper();
-    final gaps = SeqGaps();
+    final gaps = WrappingSequenceTracker();
     int? t0;
     var i = 0;
     for (final p in offsets) {
@@ -207,35 +208,4 @@ final class RecordingData {
   }
 
   static String _fmt(double v, int ch) => v.toStringAsFixed(ch < 3 ? 4 : ch < 6 ? 5 : ch < 9 ? 3 : 2);
-}
-
-/// Counts lost samples from the u16 per-sample counter. A jump back to 0 is
-/// the board restarting its counter (any parameter change), not a loss.
-final class SeqGaps {
-  int? _next;
-  int missing = 0, restarts = 0;
-
-  /// Returns the number of samples skipped before [seq] (0 when in order).
-  int accept(int seq) {
-    final next = _next;
-    var lost = 0;
-    if (next != null && seq != next) {
-      final d = (seq - next) & 0xFFFF;
-      if (seq == 0 || d >= 0x8000) {
-        restarts++;
-      } else {
-        lost = d;
-        missing += d;
-      }
-    }
-    _next = (seq + 1) & 0xFFFF;
-    return lost;
-  }
-
-  void restart() => _next = null;
-  void reset() {
-    _next = null;
-    missing = 0;
-    restarts = 0;
-  }
 }
