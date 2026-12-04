@@ -67,7 +67,7 @@ final class PaddleConsole {
     } on TimeoutException {
       throw PaddleCommandException(command, '${limit.inSeconds} 秒内没有回复');
     } finally {
-      await sub.cancel();
+      unawaited(sub.cancel());
     }
   }
 

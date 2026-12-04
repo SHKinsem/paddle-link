@@ -178,7 +178,8 @@ void main() {
     final s = PaddleSession(t, deviceName: 'PADDLE-BENCH');
     await s.start();
     expect(s.config.rateHz, 500);
-    t.dataCtl.add(PaddlePacket.encode([sample(0, 0), sample(1, 2000), sample(5, 10000)]));
+    t.dataCtl.add(PaddlePacket.encode([sample(0, 0), sample(1, 2000)]));
+    t.dataCtl.add(PaddlePacket.encode([sample(5, 10000)]));
     expect(s.received, 3);
     expect(s.gaps.missing, 3);
     expect(await s.setRate(200), isTrue);

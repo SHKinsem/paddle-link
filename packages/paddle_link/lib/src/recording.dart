@@ -128,8 +128,12 @@ final class RecordingData {
   static RecordingData decode(Uint8List bytes) {
     final header = readHeader(bytes);
     final bd = ByteData.sublistView(bytes);
-    var o = 8 + bd.getUint32(4, Endian.little);
-    final samples = <PaddleSample>[];
+    final first = 8 + bd.getUint32(4, Endian.little);
+    // Pass 1: find the whole, well-formed packets and count their samples, so
+    // pass 2 can fill flat arrays without a per-sample object (long recordings
+    // at 1 kHz have millions of samples).
+    final offsets = <int>[];
+    var n = 0, o = first;
     var truncated = false;
     while (o < bytes.length) {
       if (o + 6 > bytes.length) {
@@ -141,28 +145,35 @@ final class RecordingData {
         truncated = true;
         break;
       }
-      try {
-        samples.addAll(PaddlePacket.decode(Uint8List.sublistView(bytes, o + 6, o + 6 + len)));
-      } on PaddleFormatException {
-        truncated = true;
+      final cnt = len >= PaddlePacket.header ? bytes[o + 6 + 2] : -1;
+      if (cnt < 0 || len < PaddlePacket.header + cnt * PaddlePacket.sampleBytes) {
+        truncated = true; // malformed record: skip it
+      } else {
+        offsets.add(o + 6);
+        n += cnt;
       }
       o += 6 + len;
     }
-    final n = samples.length;
     final t = Float64List(n), seq = Uint16List(n), raw = Int16List(n * 12), flags = Uint8List(n);
     final unwrap = TimeUnwrapper();
     final gaps = SeqGaps();
     int? t0;
-    for (var i = 0; i < n; i++) {
-      final s = samples[i];
-      gaps.accept(s.seq);
-      final us = unwrap.unwrap(s.tUs);
-      t0 ??= us;
-      t[i] = (us - t0) / 1e6;
-      seq[i] = s.seq;
-      flags[i] = s.flags;
-      for (var c = 0; c < 12; c++) {
-        raw[c * n + i] = s.raw[c];
+    var i = 0;
+    for (final p in offsets) {
+      final seq0 = bd.getUint16(p, Endian.little);
+      final cnt = bytes[p + 2];
+      for (var k = 0; k < cnt; k++, i++) {
+        final so = p + PaddlePacket.header + k * PaddlePacket.sampleBytes;
+        final sq = (seq0 + k) & 0xFFFF;
+        gaps.accept(sq);
+        final us = unwrap.unwrap(bd.getUint32(so, Endian.little));
+        t0 ??= us;
+        t[i] = (us - t0) / 1e6;
+        seq[i] = sq;
+        flags[i] = bytes[so + 28];
+        for (var c = 0; c < 12; c++) {
+          raw[c * n + i] = bd.getInt16(so + 4 + 2 * c, Endian.little);
+        }
       }
     }
     return RecordingData(header, t, seq, raw, flags, gaps.missing, gaps.restarts, truncated);
