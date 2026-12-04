@@ -72,7 +72,9 @@ class _ScanPageState extends State<ScanPage> {
       await session.start();
     } catch (e) {
       session?.dispose();
-      if (mounted) setState(() => _error = '连接失败：$e');
+      if (mounted) {
+        setState(() => _error = e is PaddleWrongFirmwareException ? '${d.name ?? '这块板子'}：$e' : '连接失败：$e');
+      }
       return;
     } finally {
       if (mounted) setState(() => _connecting = null);
@@ -123,7 +125,9 @@ class _ScanPageState extends State<ScanPage> {
             ListTile(
               leading: const Icon(Icons.sensors),
               title: Text(d.name ?? '(无名称)'),
-              subtitle: Text('${d.deviceId}   信号 ${d.rssi ?? '?'} dBm'),
+              subtitle: Text('${d.deviceId}   信号 ${d.rssi ?? '?'} dBm'
+                  '${(d.name ?? '').startsWith('PADDLE-LAB') ? '\nTDMA 实验固件，没有曲线数据，需要先刷 paddle_bench' : ''}'),
+              isThreeLine: (d.name ?? '').startsWith('PADDLE-LAB'),
               trailing: _connecting == d.deviceId
                   ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.chevron_right),

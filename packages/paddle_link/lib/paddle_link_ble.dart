@@ -8,6 +8,18 @@ import 'src/transport.dart';
 
 export 'package:universal_ble/universal_ble.dart' show BleDevice;
 
+/// The board answered but does not run paddle_bench (e.g. paddle_tdma_lab,
+/// which has only the text console and no sensor stream).
+final class PaddleWrongFirmwareException implements Exception {
+  final bool hasConsole;
+  const PaddleWrongFirmwareException({required this.hasConsole});
+  @override
+  String toString() => hasConsole
+      ? '这块板子运行的不是 paddle_bench（多半是 TDMA 实验固件 paddle_tdma_lab），它不发送传感器数据，'
+          '所以没有曲线可看。请给它刷 paddle_bench，刷好后蓝牙名会变成 PADDLE-BENCH。'
+      : '这块板子上没有 paddle_bench 的数据服务，请给它刷 paddle_bench 固件。';
+}
+
 final class PaddleBleTransport implements PaddleTransport {
   final String deviceId;
   final int mtu;
@@ -51,7 +63,10 @@ final class PaddleBleTransport implements PaddleTransport {
       {Duration timeout = const Duration(seconds: 20)}) async {
     await UniversalBle.connect(deviceId, timeout: timeout);
     try {
-      await UniversalBle.discoverServices(deviceId);
+      final services = (await UniversalBle.discoverServices(deviceId)).map((s) => s.uuid.toLowerCase()).toSet();
+      if (!services.contains(PaddleGatt.service)) {
+        throw PaddleWrongFirmwareException(hasConsole: services.contains(PaddleGatt.nusService));
+      }
       var mtu = 23;
       try {
         mtu = await UniversalBle.requestMtu(deviceId, 247);
