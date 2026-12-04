@@ -58,6 +58,9 @@ final class PaddleSession extends ChangeNotifier {
   /// Reads the board's configuration; call once after connecting.
   Future<void> start() async {
     await refreshConfig();
+    // paddle_bench 0.3: have the chip temperature sent with every sample, so
+    // recordings carry what temperature compensation needs.
+    if (connected && config.hasTempco && !config.xtemp) await command('xtemp on');
     await _pollStats();
   }
 
@@ -109,7 +112,9 @@ final class PaddleSession extends ChangeNotifier {
     try {
       stats = PaddleStats.decode(await transport.readStats());
       _dirty = true;
-    } catch (_) {/* a missed stats read is harmless */}
+    } catch (_) {
+      /* a missed stats read is harmless */
+    }
   }
 
   Future<void> refreshConfig() => _guard(() async {
@@ -156,8 +161,11 @@ final class PaddleSession extends ChangeNotifier {
     }
     _log('→ $cmd');
     try {
-      await console.ask(cmd, until: (l) => l == 'ok' || l.startsWith('stats ') || l.startsWith('reset (stats)'),
-          timeout: const Duration(seconds: 3));
+      await console.ask(
+        cmd,
+        until: (l) => l == 'ok' || l.startsWith('stats ') || l.startsWith('reset (stats)'),
+        timeout: const Duration(seconds: 3),
+      );
       if (!_safeWhileRecording(cmd) && connected) {
         gaps.restart();
         _applyConfig(await console.status());
@@ -197,6 +205,8 @@ final class PaddleSession extends ChangeNotifier {
   Future<bool> setHallRange(int mt) => command('hallrange $mt');
   Future<bool> setHallAxes(String axes) => command('hallaxes $axes');
   Future<bool> setHallOs(int n) => command('hallos $n');
+  Future<bool> setHallTempco(String tc) => command('halltc $tc');
+  Future<bool> setXtemp(bool on) => command('xtemp ${on ? 'on' : 'off'}');
   Future<bool> setAccFs(int g) => command('accfs $g');
   Future<bool> setGyroFs(int dps) => command('gyrofs $dps');
   Future<bool> setImuOdr(int hz) => command('odr $hz');

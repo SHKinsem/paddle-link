@@ -221,6 +221,21 @@ class _ViewerPageState extends State<ViewerPage> {
     return '${st.mean.toStringAsFixed(4)} mT  σ ${(st.sd * 1000).toStringAsFixed(1)} µT';
   }
 
+  static String _tempRange(RecordingData d) {
+    double? lo, hi, first, last;
+    for (var i = 0; i < d.length; i++) {
+      final c = d.tempC(i);
+      if (c == null) continue;
+      first ??= c;
+      last = c;
+      if (lo == null || c < lo) lo = c;
+      if (hi == null || c > hi) hi = c;
+    }
+    if (first == null) return '';
+    return '霍尔芯片温度 ${first.toStringAsFixed(1)} → ${last!.toStringAsFixed(1)} °C'
+        '（范围 ${lo!.toStringAsFixed(1)}–${hi!.toStringAsFixed(1)}）\n';
+  }
+
   double get _total => _d == null || _d!.length < 2 ? 1 : _d!.t.last;
 
   void _clampView() {
@@ -292,6 +307,7 @@ class _ViewerPageState extends State<ViewerPage> {
                         '霍尔 ±${h.config.hallRangeMt} mT 平均 ${h.config.hallAvg}x，加速度 ±${h.config.accFsG} g，'
                         '角速度 ±${h.config.gyroFsDps} °/s'
                         '${h.config.hasHallOs ? '，霍尔通道 ${h.config.hallAxes.toUpperCase()} 板端平均 ${h.config.hallOsEff}x' : ''}\n'
+                        '${_tempRange(d)}'
                         '霍尔图例 = 当前画面内的均值和 σ：放大到加载段和空载段，两段均值相减就是信号',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),

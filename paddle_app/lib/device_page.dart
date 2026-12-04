@@ -409,6 +409,14 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
           if (st != null && (st.ringDrops > 0 || st.notifyFail > 0))
             Text('板端丢 ${st.ringDrops}  发送失败 ${st.notifyFail}', style: TextStyle(color: theme.colorScheme.error)),
           if (s.hallZero != null) const Text('霍尔已去零点'),
+          if (s.live.length > 0 && s.live.tempC(s.live.length - 1) != null)
+            ValueListenableBuilder(
+              valueListenable: _frame,
+              builder: (_, _, _) {
+                final tc = s.live.length > 0 ? s.live.tempC(s.live.length - 1) : null;
+                return Text(tc == null ? '' : '霍尔芯片 ${tc.toStringAsFixed(1)} °C');
+              },
+            ),
           if (!widget.landscape && widget.note != null) Text(widget.note!),
         ],
       ),
@@ -593,6 +601,16 @@ class ParamsTab extends StatelessWidget {
           s.setHallOs,
           enabled: c.hasHallOs,
         ),
+        choice(
+          '磁铁温度补偿（芯片内）',
+          c.hasTempco ? '钕铁硼选 NdFeB（0.12 %/°C），芯片按自己的温度修正磁场读数' : '需要 paddle_bench 0.3',
+          PaddleConfig.hallTempcos,
+          c.hallTempco,
+          (v) => const {'off': '关', 'ndfeb': 'NdFeB', 'smco': 'SmCo', 'ferrite': '铁氧体'}[v] ?? v,
+          s.setHallTempco,
+          enabled: c.hasTempco,
+        ),
+        if (c.hasTempco) sw('每个点带芯片温度', '录进数据，事后可以做温度修正（连上时自动打开）', c.xtemp, s.setXtemp),
         choice(
           '霍尔量程',
           '按 TMAG5170A2 换算；量程越小分辨率越高，超量程会削顶',

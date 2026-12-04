@@ -99,6 +99,9 @@ final class RecordingData {
   final Int16List raw;
   final Uint8List flags;
 
+  /// Chip temperature codes (valid where flags bit 7 is set).
+  final Int16List temp;
+
   /// Samples the board numbered but the phone never got (BLE losses).
   final int missing;
 
@@ -106,7 +109,20 @@ final class RecordingData {
   final int restarts;
   final bool truncated;
 
-  RecordingData(this.header, this.t, this.seq, this.raw, this.flags, this.missing, this.restarts, this.truncated);
+  RecordingData(
+    this.header,
+    this.t,
+    this.seq,
+    this.raw,
+    this.flags,
+    this.temp,
+    this.missing,
+    this.restarts,
+    this.truncated,
+  );
+
+  bool hasTemp(int i) => flags[i] & 0x80 != 0;
+  double? tempC(int i) => hasTemp(i) ? PaddleSample.hallTempC(temp[i]) : null;
 
   int get length => t.length;
   Duration get duration => Duration(microseconds: length == 0 ? 0 : (t.last * 1e6).round());
@@ -144,7 +160,8 @@ final class RecordingData {
         break;
       }
       final cnt = len >= PaddlePacket.header ? bytes[o + 6 + 2] : -1;
-      if (cnt < 0 || len < PaddlePacket.header + cnt * PaddlePacket.sampleBytes) {
+      final sz = len >= PaddlePacket.header ? PaddlePacket.sampleSize(bytes[o + 6 + 3]) : null;
+      if (cnt < 0 || sz == null || len < PaddlePacket.header + cnt * sz) {
         truncated = true; // malformed record: skip it
       } else {
         offsets.add(o + 6);
@@ -152,7 +169,7 @@ final class RecordingData {
       }
       o += 6 + len;
     }
-    final t = Float64List(n), seq = Uint16List(n), raw = Int16List(n * 12), flags = Uint8List(n);
+    final t = Float64List(n), seq = Uint16List(n), raw = Int16List(n * 12), flags = Uint8List(n), temp = Int16List(n);
     final unwrap = TimeUnwrapper();
     final gaps = WrappingSequenceTracker();
     int? t0;
@@ -160,32 +177,40 @@ final class RecordingData {
     for (final p in offsets) {
       final seq0 = bd.getUint16(p, Endian.little);
       final cnt = bytes[p + 2];
+      final sz = PaddlePacket.sampleSize(bytes[p + 3])!;
       for (var k = 0; k < cnt; k++, i++) {
-        final so = p + PaddlePacket.header + k * PaddlePacket.sampleBytes;
+        final so = p + PaddlePacket.header + k * sz;
         final sq = (seq0 + k) & 0xFFFF;
         gaps.accept(sq);
         final us = unwrap.unwrap(bd.getUint32(so, Endian.little));
         t0 ??= us;
         t[i] = (us - t0) / 1e6;
         seq[i] = sq;
-        flags[i] = bytes[so + 28];
+        flags[i] = sz == PaddlePacket.sampleBytesTemp ? bytes[so + 28] : bytes[so + 28] & 0x7F;
+        if (sz == PaddlePacket.sampleBytesTemp) temp[i] = bd.getInt16(so + 29, Endian.little);
         for (var c = 0; c < 12; c++) {
           raw[c * n + i] = bd.getInt16(so + 4 + 2 * c, Endian.little);
         }
       }
     }
-    return RecordingData(header, t, seq, raw, flags, gaps.missing, gaps.restarts, truncated);
+    return RecordingData(header, t, seq, raw, flags, temp, gaps.missing, gaps.restarts, truncated);
   }
 
   /// CSV in physical units. Channels that were off are left empty.
   void writeCsv(StringSink out) {
     final c = header.config;
-    out.writeln('# paddle recording "${header.name}" device ${header.device} '
-        'started ${header.startedAt.toIso8601String()}');
-    out.writeln('# rate ${c.rateHz} Hz, hall avg ${c.hallAvg}x range ±${c.hallRangeMt} mT, '
-        'acc ±${c.accFsG} g, gyro ±${c.gyroFsDps} dps, imu odr ${c.imuOdrHz} Hz, ${c.firmware}');
-    out.writeln('# samples $length, missing $missing, counter restarts $restarts${truncated ? ', file truncated' : ''}');
-    out.writeln(['t_s', 'seq', ...Channels.csvNames, 'hall_crc_ok'].join(','));
+    out.writeln(
+      '# paddle recording "${header.name}" device ${header.device} '
+      'started ${header.startedAt.toIso8601String()}',
+    );
+    out.writeln(
+      '# rate ${c.rateHz} Hz, hall avg ${c.hallAvg}x range ±${c.hallRangeMt} mT, '
+      'acc ±${c.accFsG} g, gyro ±${c.gyroFsDps} dps, imu odr ${c.imuOdrHz} Hz, ${c.firmware}',
+    );
+    out.writeln(
+      '# samples $length, missing $missing, counter restarts $restarts${truncated ? ', file truncated' : ''}',
+    );
+    out.writeln(['t_s', 'seq', ...Channels.csvNames, 'hall_crc_ok', 'hall_temp_C'].join(','));
     final s = c.scales;
     final k = List.generate(12, s.factor);
     final row = StringBuffer();
@@ -200,9 +225,19 @@ final class RecordingData {
       }
       row.write(',');
       if (flags[i] & 2 != 0) row.write(flags[i] & 1);
+      row.write(',');
+      if (hasTemp(i)) row.write(PaddleSample.hallTempC(temp[i]).toStringAsFixed(2));
       out.writeln(row);
     }
   }
 
-  static String _fmt(double v, int ch) => v.toStringAsFixed(ch < 3 ? 4 : ch < 6 ? 5 : ch < 9 ? 3 : 2);
+  static String _fmt(double v, int ch) => v.toStringAsFixed(
+    ch < 3
+        ? 4
+        : ch < 6
+        ? 5
+        : ch < 9
+        ? 3
+        : 2,
+  );
 }

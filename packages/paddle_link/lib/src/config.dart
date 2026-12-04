@@ -5,6 +5,7 @@ final class PaddleConfig {
   static const hallAvgs = [1, 2, 4, 8, 16, 32];
   static const hallAxesChoices = ['xyz', 'xz', 'x', 'z', 'y'];
   static const hallOss = [1, 2, 4, 8, 16];
+  static const hallTempcos = ['off', 'ndfeb', 'smco', 'ferrite'];
   static const hallRanges = [75, 150, 300]; // TMAG5170A2, mT
   static const accRanges = [2, 4, 8, 16]; // g
   static const gyroRanges = [125, 250, 500, 1000, 2000]; // dps
@@ -21,6 +22,11 @@ final class PaddleConfig {
   final String hallAxes;
   final int hallOs, hallOsEff;
   final bool hasHallOs;
+
+  /// Chip magnet-tempco correction (off/ndfeb/smco/ferrite) and whether the
+  /// chip temperature is sent with every sample. hasTempco: firmware knows both.
+  final String hallTempco;
+  final bool xtemp, hasTempco;
 
   /// False on paddle_bench 0.1, which has no `rng` line: the ranges are then
   /// the fixed 0.1 values and cannot be changed.
@@ -49,6 +55,9 @@ final class PaddleConfig {
     this.hallOs = 1,
     this.hallOsEff = 1,
     this.hasHallOs = false,
+    this.hallTempco = 'off',
+    this.xtemp = false,
+    this.hasTempco = false,
     this.hasRanges = false,
     this.firmware = 'paddle_bench 0.1',
   });
@@ -59,8 +68,9 @@ final class PaddleConfig {
     for (final raw in lines) {
       final l = raw.trim();
       Match? m;
-      if ((m = RegExp(r'^cfg rate (\d+) Hz, spi (\d+) kHz, timing (\w+), acq (\w+), stream (\w+), tx (-?\d+) dBm')
-              .firstMatch(l)) !=
+      if ((m = RegExp(
+            r'^cfg rate (\d+) Hz, spi (\d+) kHz, timing (\w+), acq (\w+), stream (\w+), tx (-?\d+) dBm',
+          ).firstMatch(l)) !=
           null) {
         c = c.copyWith(
           rateHz: int.parse(m![1]!),
@@ -70,8 +80,9 @@ final class PaddleConfig {
           streamOn: m[5] == 'on',
           txDbm: int.parse(m[6]!),
         );
-      } else if ((m = RegExp(r'^pwr hall (\w+), imu (\w+), mag (\w+), nor (\w+) \(last apply (\w+)\), usb (\w+)')
-              .firstMatch(l)) !=
+      } else if ((m = RegExp(
+            r'^pwr hall (\w+), imu (\w+), mag (\w+), nor (\w+) \(last apply (\w+)\), usb (\w+)',
+          ).firstMatch(l)) !=
           null) {
         c = c.copyWith(
           hallOn: m![1] == 'on',
@@ -81,8 +92,9 @@ final class PaddleConfig {
           lastApplyOk: m[5] == 'ok',
           usbPowered: m[6] == 'yes',
         );
-      } else if ((m = RegExp(r'^rng hall avg (\d+)x range (\d+) mT, acc (\d+) g, gyro (\d+) dps, odr (\d+) Hz(?:, fw (.+))?')
-              .firstMatch(l)) !=
+      } else if ((m = RegExp(
+            r'^rng hall avg (\d+)x range (\d+) mT, acc (\d+) g, gyro (\d+) dps, odr (\d+) Hz(?:, fw (.+))?',
+          ).firstMatch(l)) !=
           null) {
         c = c.copyWith(
           hallAvg: int.parse(m![1]!),
@@ -93,8 +105,12 @@ final class PaddleConfig {
           hasRanges: true,
           firmware: m[6]?.trim() ?? 'paddle_bench 0.2',
         );
-      } else if ((m = RegExp(r'^hal2 axes (\w+), os (\d+)x, os_eff (\d+)x').firstMatch(l)) != null) {
+      } else if ((m = RegExp(
+            r'^hal2 axes (\w+), os (\d+)x, os_eff (\d+)x(?:, tc (\w+), xtemp (\w+))?',
+          ).firstMatch(l)) !=
+          null) {
         c = c.copyWith(hallAxes: m![1], hallOs: int.parse(m[2]!), hallOsEff: int.parse(m[3]!), hasHallOs: true);
+        if (m[4] != null) c = c.copyWith(hallTempco: m[4], xtemp: m[5] == 'on', hasTempco: true);
       }
     }
     return c;
@@ -122,6 +138,9 @@ final class PaddleConfig {
     int? hallOs,
     int? hallOsEff,
     bool? hasHallOs,
+    String? hallTempco,
+    bool? xtemp,
+    bool? hasTempco,
     bool? hasRanges,
     String? firmware,
   }) => PaddleConfig(
@@ -146,6 +165,9 @@ final class PaddleConfig {
     hallOs: hallOs ?? this.hallOs,
     hallOsEff: hallOsEff ?? this.hallOsEff,
     hasHallOs: hasHallOs ?? this.hasHallOs,
+    hallTempco: hallTempco ?? this.hallTempco,
+    xtemp: xtemp ?? this.xtemp,
+    hasTempco: hasTempco ?? this.hasTempco,
     hasRanges: hasRanges ?? this.hasRanges,
     firmware: firmware ?? this.firmware,
   );
@@ -169,6 +191,8 @@ final class PaddleConfig {
     if (hasHallOs) 'hall_axes': hallAxes,
     if (hasHallOs) 'hall_os': hallOs,
     if (hasHallOs) 'hall_os_eff': hallOsEff,
+    if (hasTempco) 'hall_tempco': hallTempco,
+    if (hasTempco) 'xtemp': xtemp,
     'firmware': firmware,
   };
 
@@ -193,6 +217,9 @@ final class PaddleConfig {
       hallOs: i('hall_os', 1),
       hallOsEff: i('hall_os_eff', 1),
       hasHallOs: j.containsKey('hall_os'),
+      hallTempco: j['hall_tempco'] as String? ?? 'off',
+      xtemp: j['xtemp'] as bool? ?? false,
+      hasTempco: j.containsKey('hall_tempco'),
       hasRanges: j.containsKey('hall_range_mt'),
       firmware: j['firmware'] as String? ?? 'paddle_bench',
     );

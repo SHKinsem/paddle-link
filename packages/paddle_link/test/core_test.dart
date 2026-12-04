@@ -112,6 +112,23 @@ void main() {
     expect(PaddleConfig.parseStatus(statusV2).hasHallOs, isFalse);
   });
 
+  test('format 1 packets carry the chip temperature', () {
+    final s = PaddleSample(7, 1234, Int16List.fromList(List.generate(12, (c) => c)), 0x8F, 17522 + 60);
+    final p = PaddlePacket.encode([s, s], withTemp: true);
+    expect(p.length, 4 + 2 * 31);
+    final d = PaddlePacket.decode(p);
+    expect(d[1].tempC, closeTo(26, 1e-9));
+    expect(d[0].has(0), isTrue);
+    final plain = PaddlePacket.decode(PaddlePacket.encode([s]));
+    expect(plain.single.hasTemp, isFalse); // format 0 has no temperature, bit 7 ignored
+    final c = PaddleConfig.parseStatus([...statusV2, 'hal2 axes xyz, os 4x, os_eff 4x, tc ndfeb, xtemp on']);
+    expect(c.hasTempco, isTrue);
+    expect(c.hallTempco, 'ndfeb');
+    expect(c.xtemp, isTrue);
+    expect(PaddleConfig.fromJson(c.toJson()).hallTempco, 'ndfeb');
+    expect(PaddleConfig.parseStatus([...statusV2, 'hal2 axes xyz, os 4x, os_eff 4x']).hasTempco, isFalse);
+  });
+
   test('disabled hall channel is not a measurement', () {
     final s = sample(0, 0, flags: 0x0F | 0x20); // Y off
     expect(s.has(0), isTrue);
@@ -182,6 +199,34 @@ void main() {
     expect(b.latestT, closeTo(0.07, 1e-9));
     expect(b.lowerBound(0.05), 2);
     expect(b.raw(4, 1), -500);
+  });
+
+  test('recording mixes plain and temperature packets', () async {
+    final dir = await Directory.systemTemp.createTemp('pbr');
+    final w = await RecordingWriter.create(
+      File('${dir.path}/t.pbr'),
+      RecordingHeader(
+        startedAt: DateTime(2026, 12, 4),
+        device: 'PADDLE-BENCH',
+        name: 't',
+        config: PaddleConfig.parseStatus(statusV2),
+      ),
+    );
+    w.add(PaddlePacket.encode([sample(0, 0)]));
+    final hot = PaddleSample(1, 1000, Int16List(12), 0x8F, 17522 + 120);
+    w.add(PaddlePacket.encode([hot], withTemp: true));
+    await w.close();
+    final d = RecordingData.decode(await w.file.readAsBytes());
+    expect(d.length, 2);
+    expect(d.tempC(0), isNull);
+    expect(d.tempC(1), closeTo(27, 1e-9));
+    final csv = StringBuffer();
+    d.writeCsv(csv);
+    final lines = csv.toString().trim().split('\n');
+    expect(lines[3], endsWith('hall_crc_ok,hall_temp_C'));
+    expect(lines[4], endsWith(','));
+    expect(lines[5], endsWith(',27.00'));
+    await dir.delete(recursive: true);
   });
 
   test('recording write/read/csv incl. truncated tail', () async {

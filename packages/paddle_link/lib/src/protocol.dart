@@ -12,7 +12,19 @@ final class PaddleSample {
   /// hall x,y,z, acc x,y,z, gyro x,y,z, mag x,y,z (int16 counts).
   final Int16List raw;
   final int flags;
-  const PaddleSample(this.seq, this.tUs, this.raw, this.flags);
+
+  /// TMAG5170 TEMP_RESULT code (paddle_bench 0.3 `xtemp on`); valid when
+  /// flags bit 7 is set, see [tempC].
+  final int tempRaw;
+  const PaddleSample(this.seq, this.tUs, this.raw, this.flags, [this.tempRaw = 0]);
+
+  bool get hasTemp => flags & 0x80 != 0;
+  double? get tempC => hasTemp ? hallTempC(tempRaw) : null;
+
+  /// TMAG5170 temperature: 25 °C + (code - 17522) / 60. The absolute value
+  /// is only roughly calibrated; differences are what temperature
+  /// compensation needs.
+  static double hallTempC(int code) => 25 + (code - 17522) / 60.0;
 
   bool get hallCrcOk => flags & 1 != 0;
   bool get hallOn => flags & 2 != 0;
@@ -39,36 +51,52 @@ final class PaddleFormatException implements Exception {
   String toString() => 'PaddleFormatException: $message';
 }
 
-/// DATA notification: [u16 seq0][u8 n][u8 rsv] + n * 29-byte samples.
+/// DATA notification: [u16 seq0][u8 n][u8 format] + n samples.
+/// format 0: 29-byte samples; format 1 (paddle_bench 0.3 `xtemp on`): the
+/// same 29 bytes + i16 chip temperature code.
 abstract final class PaddlePacket {
-  static const header = 4, sampleBytes = 29;
+  static const header = 4, sampleBytes = 29, sampleBytesTemp = 31;
+
+  /// Sample size for a packet's format byte (unknown formats: null).
+  static int? sampleSize(int format) => format == 0
+      ? sampleBytes
+      : format == 1
+      ? sampleBytesTemp
+      : null;
 
   static List<PaddleSample> decode(Uint8List p) {
     if (p.length < header) throw const PaddleFormatException('short packet');
     final b = ByteData.sublistView(p);
     final seq0 = b.getUint16(0, Endian.little);
     final n = p[2];
-    if (p.length < header + n * sampleBytes) {
+    final sz = sampleSize(p[3]);
+    if (sz == null) throw PaddleFormatException('unknown sample format ${p[3]}');
+    if (p.length < header + n * sz) {
       throw PaddleFormatException('packet says $n samples but has ${p.length} bytes');
     }
     return List.generate(n, (i) {
-      final o = header + i * sampleBytes;
+      final o = header + i * sz;
       final raw = Int16List(12);
       for (var j = 0; j < 12; j++) {
         raw[j] = b.getInt16(o + 4 + 2 * j, Endian.little);
       }
-      return PaddleSample((seq0 + i) & 0xFFFF, b.getUint32(o, Endian.little), raw, p[o + 28]);
+      final temp = sz == sampleBytesTemp ? b.getInt16(o + 29, Endian.little) : 0;
+      final flags = sz == sampleBytesTemp ? p[o + 28] : p[o + 28] & 0x7F;
+      return PaddleSample((seq0 + i) & 0xFFFF, b.getUint32(o, Endian.little), raw, flags, temp);
     }, growable: false);
   }
 
   /// Builds a packet (tests and file round-trips).
-  static Uint8List encode(List<PaddleSample> s) {
-    final out = Uint8List(header + s.length * sampleBytes);
+  static Uint8List encode(List<PaddleSample> s, {bool withTemp = false}) {
+    final sz = withTemp ? sampleBytesTemp : sampleBytes;
+    final out = Uint8List(header + s.length * sz);
     final b = ByteData.sublistView(out);
     if (s.isNotEmpty) b.setUint16(0, s.first.seq & 0xFFFF, Endian.little);
     out[2] = s.length;
+    out[3] = withTemp ? 1 : 0;
     for (var i = 0; i < s.length; i++) {
-      final o = header + i * sampleBytes;
+      final o = header + i * sz;
+      if (withTemp) b.setInt16(o + 29, s[i].tempRaw, Endian.little);
       b.setUint32(o, s[i].tUs & 0xFFFFFFFF, Endian.little);
       for (var j = 0; j < 12; j++) {
         b.setInt16(o + 4 + 2 * j, s[i].raw[j], Endian.little);

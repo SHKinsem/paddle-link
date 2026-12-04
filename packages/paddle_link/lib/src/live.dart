@@ -7,6 +7,7 @@ final class LiveBuffer {
   final Float64List _t;
   final Int16List _raw; // sample-major: [i * 12 + c]
   final Uint8List _flags;
+  final Int16List _temp;
   int _head = 0, _count = 0;
   final _unwrap = TimeUnwrapper();
   int? _t0;
@@ -14,7 +15,8 @@ final class LiveBuffer {
   LiveBuffer(this.capacity)
     : _t = Float64List(capacity),
       _raw = Int16List(capacity * 12),
-      _flags = Uint8List(capacity);
+      _flags = Uint8List(capacity),
+      _temp = Int16List(capacity);
 
   int get length => _count;
 
@@ -33,6 +35,7 @@ final class LiveBuffer {
     _t[_head] = t;
     _raw.setRange(_head * 12, _head * 12 + 12, s.raw);
     _flags[_head] = s.flags;
+    _temp[_head] = s.tempRaw;
     _head = (_head + 1) % capacity;
     if (_count < capacity) _count++;
   }
@@ -43,6 +46,10 @@ final class LiveBuffer {
   double t(int i) => _t[_idx(i)];
   int raw(int i, int channel) => _raw[_idx(i) * 12 + channel];
   int flags(int i) => _flags[_idx(i)];
+
+  /// Chip temperature of sample [i] in °C, if the board sent it.
+  double? tempC(int i) => flags(i) & 0x80 != 0 ? PaddleSample.hallTempC(_temp[_idx(i)]) : null;
+
   bool has(int i, int channel) => PaddleSample.flagsHave(flags(i), channel);
 
   /// Index of the first sample with t >= [time] (binary search).
