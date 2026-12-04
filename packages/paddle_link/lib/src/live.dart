@@ -43,10 +43,7 @@ final class LiveBuffer {
   double t(int i) => _t[_idx(i)];
   int raw(int i, int channel) => _raw[_idx(i) * 12 + channel];
   int flags(int i) => _flags[_idx(i)];
-  bool has(int i, int channel) {
-    final f = flags(i);
-    return channel < 3 ? f & 2 != 0 : channel < 9 ? f & 4 != 0 : f & 8 != 0;
-  }
+  bool has(int i, int channel) => PaddleSample.flagsHave(flags(i), channel);
 
   /// Index of the first sample with t >= [time] (binary search).
   int lowerBound(double time) {

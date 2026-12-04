@@ -74,6 +74,48 @@ final class RecordingSource implements SeriesSource {
   }
 }
 
+/// Hall channels (0..2) through a trailing moving average of [n] samples;
+/// other channels pass through. Built per frame: the first value request
+/// fills a cache from that index to the newest sample, so a left-to-right
+/// paint costs one pass.
+final class SmoothedSource implements SeriesSource {
+  final SeriesSource inner;
+  final int n;
+  final _cache = <int, (int, List<double?>)>{};
+  SmoothedSource(this.inner, this.n);
+
+  @override
+  int get length => inner.length;
+  @override
+  double t(int i) => inner.t(i);
+  @override
+  bool has(int i, int c) => inner.has(i, c);
+  @override
+  int lowerBound(double time) => inner.lowerBound(time);
+  @override
+  double value(int i, int c) {
+    if (n <= 1 || c >= 3) return inner.value(i, c);
+    var e = _cache[c];
+    if (e == null || i < e.$1 || i - e.$1 >= e.$2.length) {
+      final start = math.max(0, i - 2 * n); // warm-up so the first shown value is a full average
+      final raw = [for (var k = start; k < inner.length; k++) inner.has(k, c) ? inner.value(k, c) : null];
+      e = (start, Smoothing.boxcar(raw, n));
+      _cache[c] = e;
+    }
+    return e.$2[i - e.$1] ?? inner.value(i, c);
+  }
+
+  /// Mean / standard deviation of channel [c] over the last [seconds].
+  MeanSd? recentStats(int c, {double seconds = 1}) {
+    if (length == 0) return null;
+    final from = lowerBound(t(length - 1) - seconds);
+    return MeanSd.of([
+      for (var i = from; i < length; i++)
+        if (has(i, c)) value(i, c),
+    ]);
+  }
+}
+
 /// Channel groups shown as stacked panels. Channel 12 = |acc|.
 final class ChartGroup {
   final String name, unit;

@@ -182,6 +182,9 @@ final class LiveViewSettings {
   final yScales = <ChartGroup, YScale>{};
   double window = 5;
   double? pausedAt;
+
+  /// Display low-pass for the Hall curves, approx. -3 dB in Hz (0 = raw).
+  double smoothHz = 0;
 }
 
 class LiveTab extends StatefulWidget {
@@ -250,12 +253,25 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
     super.dispose();
   }
 
+  SmoothedSource _source() => SmoothedSource(
+    LiveSource(s.live, s.config.scales, s.hallZero),
+    Smoothing.boxcarLength(s.config.rateHz, v.smoothHz),
+  );
+
   String _latest(int c) {
     final b = s.live;
     if (b.length == 0) return '--';
     final i = b.length - 1;
     if (!b.has(i, c >= 12 ? 3 : c)) return '关';
-    final val = LiveSource(b, s.config.scales, s.hallZero).value(i, c);
+    final src = _source();
+    final val = src.value(i, c);
+    if (c < 3) {
+      // Bench noise readout: standard deviation over the last second (after
+      // the display smoothing), in µT. At rest this is the noise floor.
+      final st = src.recentStats(c);
+      final sd = st == null ? '' : '  σ ${(st.sd * 1000).toStringAsFixed(st.sd < 0.01 ? 1 : 0)} µT';
+      return '${val.toStringAsFixed(3)}$sd';
+    }
     return val.toStringAsFixed(
       c < 3
           ? 3
@@ -297,6 +313,17 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
       }),
     ),
     const SizedBox(width: 4),
+    DropdownButton<double>(
+      value: v.smoothHz,
+      items: [
+        for (final hz in Smoothing.cutoffsHz)
+          DropdownMenuItem(value: hz, child: Text(hz == 0 ? '霍尔原始' : '霍尔平滑 ${hz.toStringAsFixed(0)} Hz')),
+      ],
+      onChanged: (hz) => setState(() {
+        v.smoothHz = hz!;
+        v.yScales[ChartGroup.hall]?.reset();
+      }),
+    ),
     IconButton(
       tooltip: v.pausedAt == null ? '暂停画面（数据照收）' : '继续',
       icon: Icon(v.pausedAt == null ? Icons.pause : Icons.play_arrow),
@@ -425,7 +452,10 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
         Expanded(child: _charts()),
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-          child: Row(children: _controls()),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: _controls()),
+          ),
         ),
       ],
     );
@@ -444,7 +474,7 @@ class _LivePainter extends CustomPainter {
     final t1 = v.pausedAt ?? st._displayT ?? s.live.latestT;
     final t0 = t1 - v.window;
     SeriesPainter(
-      src: LiveSource(s.live, s.config.scales, s.hallZero),
+      src: st._source(),
       group: group,
       hiddenAxes: v.hidden[group] ?? const {},
       t0: t0,
@@ -537,13 +567,31 @@ class ParamsTab extends StatelessWidget {
             subtitle: Text('刷 paddle_bench 0.2 后这里就能用。曲线按 0.1 的固定量程换算。'),
           ),
         choice(
-          '霍尔平均次数',
-          '次数越多噪声越小、转换越慢',
+          '霍尔平均次数（芯片内）',
+          '推荐 32x：噪声约为 4x 的 1/2.8；200 Hz 以下采样不吃亏',
           PaddleConfig.hallAvgs,
           c.hallAvg,
           (v) => '${v}x',
           s.setHallAvg,
           enabled: c.hasRanges,
+        ),
+        choice(
+          '霍尔通道',
+          c.hasHallOs ? '只开有信号的轴，转换更快，板端平均能多读几次；关掉的轴曲线为空' : '需要 paddle_bench 0.3',
+          PaddleConfig.hallAxesChoices,
+          c.hallAxes,
+          (v) => v.toUpperCase(),
+          s.setHallAxes,
+          enabled: c.hasHallOs,
+        ),
+        choice(
+          '板端多次读取平均',
+          c.hasHallOs ? '每个输出点读霍尔 N 次取平均（采样频率 × N ≤ 1000 Hz），当前实际 ${c.hallOsEff} 次' : '需要 paddle_bench 0.3',
+          PaddleConfig.hallOss,
+          c.hallOs,
+          (v) => '${v}x',
+          s.setHallOs,
+          enabled: c.hasHallOs,
         ),
         choice(
           '霍尔量程',

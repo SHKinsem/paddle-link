@@ -13,4 +13,5 @@ export 'src/console.dart';
 export 'src/live.dart';
 export 'src/recording.dart';
 export 'src/session.dart';
+export 'src/signal.dart';
 export 'src/transport.dart';

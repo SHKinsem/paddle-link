@@ -206,6 +206,20 @@ class _ViewerPageState extends State<ViewerPage> {
     return n == 0 ? null : [for (final s in sum) s / n];
   }
 
+  /// Mean and standard deviation of Hall channel [c] inside the visible time
+  /// window: zoom onto a loaded stretch and an unloaded stretch, and the
+  /// difference of the means is the signal, σ the noise.
+  String _windowStats(RecordingData d, int c) {
+    final src = RecordingSource(d, hallZero: _zeroHall ? _zero : null);
+    final from = src.lowerBound(_t0), to = src.lowerBound(_t1);
+    final st = MeanSd.of([
+      for (var i = from; i < to; i++)
+        if (src.has(i, c)) src.value(i, c),
+    ]);
+    if (st == null) return '--';
+    return '${st.mean.toStringAsFixed(4)} mT  σ ${(st.sd * 1000).toStringAsFixed(1)} µT';
+  }
+
   double get _total => _d == null || _d!.length < 2 ? 1 : _d!.t.last;
 
   void _clampView() {
@@ -275,7 +289,9 @@ class _ViewerPageState extends State<ViewerPage> {
                         '${d.duration.inMilliseconds / 1000} 秒  丢失 ${d.missing}'
                         '${d.truncated ? '  (文件末尾不完整)' : ''}\n'
                         '霍尔 ±${h.config.hallRangeMt} mT 平均 ${h.config.hallAvg}x，加速度 ±${h.config.accFsG} g，'
-                        '角速度 ±${h.config.gyroFsDps} °/s',
+                        '角速度 ±${h.config.gyroFsDps} °/s'
+                        '${h.config.hasHallOs ? '，霍尔通道 ${h.config.hallAxes.toUpperCase()} 板端平均 ${h.config.hallOsEff}x' : ''}\n'
+                        '霍尔图例 = 当前画面内的均值和 σ：放大到加载段和空载段，两段均值相减就是信号',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
@@ -356,6 +372,7 @@ class _ViewerPageState extends State<ViewerPage> {
                                           child: AxisLegend(
                                             group: g,
                                             hidden: _hidden[g] ?? const {},
+                                            valueText: g == ChartGroup.hall ? (c) => _windowStats(d, c) : null,
                                             onToggle: (a) => setState(() {
                                               final s = _hidden.putIfAbsent(g, () => {});
                                               s.contains(a) ? s.remove(a) : s.add(a);

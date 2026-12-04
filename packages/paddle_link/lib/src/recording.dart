@@ -112,10 +112,7 @@ final class RecordingData {
   Duration get duration => Duration(microseconds: length == 0 ? 0 : (t.last * 1e6).round());
   int rawAt(int channel, int i) => raw[channel * length + i];
   double value(int channel, int i) => rawAt(channel, i) * header.config.scales.factor(channel);
-  bool has(int channel, int i) {
-    final f = flags[i];
-    return channel < 3 ? f & 2 != 0 : channel < 9 ? f & 4 != 0 : f & 8 != 0;
-  }
+  bool has(int channel, int i) => PaddleSample.flagsHave(flags[i], channel);
 
   static RecordingHeader readHeader(Uint8List bytes) {
     if (bytes.length < 8 || !_isPbr(bytes)) throw const PaddleFormatException('不是 PBR1 录制文件');

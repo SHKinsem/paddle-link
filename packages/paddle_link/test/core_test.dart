@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
@@ -96,6 +97,49 @@ void main() {
     expect(old.hallRangeMt, 150);
     expect(old.accFsG, 16);
     expect(PaddleConfig.fromJson(c.toJson()).hallRangeMt, 75);
+  });
+
+  test('status parse v0.3 hall channels and oversampling', () {
+    final lines = [...statusV2, 'hal2 axes xz, os 8x, os_eff 2x'];
+    final c = PaddleConfig.parseStatus(lines);
+    expect(c.hasHallOs, isTrue);
+    expect(c.hallAxes, 'xz');
+    expect(c.hallOs, 8);
+    expect(c.hallOsEff, 2);
+    final back = PaddleConfig.fromJson(c.toJson());
+    expect(back.hallAxes, 'xz');
+    expect(back.hallOsEff, 2);
+    expect(PaddleConfig.parseStatus(statusV2).hasHallOs, isFalse);
+  });
+
+  test('disabled hall channel is not a measurement', () {
+    final s = sample(0, 0, flags: 0x0F | 0x20); // Y off
+    expect(s.has(0), isTrue);
+    expect(s.has(1), isFalse);
+    expect(s.has(2), isTrue);
+    expect(s.has(3), isTrue);
+    expect(sample(0, 0).has(1), isTrue);
+  });
+
+  test('smoothing and noise statistics', () {
+    expect(Smoothing.boxcarLength(100, 0), 1);
+    expect(Smoothing.boxcarLength(100, 10), 4);
+    expect(Smoothing.boxcarLength(100, 5), 9);
+    expect(Smoothing.boxcarLength(10, 20), 1);
+    final v = <double?>[1, 3, null, 5, 7];
+    expect(Smoothing.boxcar(v, 2), [1, 2, null, 4, 6]);
+    expect(Smoothing.boxcar(v, 1), same(v));
+    final m = MeanSd.of([2, 4, 4, 4, 5, 5, 7, 9])!;
+    expect(m.mean, 5);
+    expect(m.sd, closeTo(2.138, 1e-3));
+    expect(m.peakToPeak, 7);
+    expect(MeanSd.of(const []), isNull);
+    // Averaging 16 independent values cuts white noise ~4x.
+    final r = math.Random(1);
+    double g() => math.sqrt(-2 * math.log(1 - r.nextDouble())) * math.cos(2 * math.pi * r.nextDouble());
+    final raw = List<double?>.generate(20000, (_) => g());
+    final sm = Smoothing.boxcar(raw, 16).skip(16).cast<double>();
+    expect(MeanSd.of(sm)!.sd, closeTo(0.25, 0.03));
   });
 
   test('unit scales', () {

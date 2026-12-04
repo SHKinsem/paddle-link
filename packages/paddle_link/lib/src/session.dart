@@ -195,6 +195,8 @@ final class PaddleSession extends ChangeNotifier {
   Future<bool> setSensor(String which, bool on) => command('$which ${on ? 'on' : 'off'}');
   Future<bool> setHallAvg(int n) => command('hallavg $n');
   Future<bool> setHallRange(int mt) => command('hallrange $mt');
+  Future<bool> setHallAxes(String axes) => command('hallaxes $axes');
+  Future<bool> setHallOs(int n) => command('hallos $n');
   Future<bool> setAccFs(int g) => command('accfs $g');
   Future<bool> setGyroFs(int dps) => command('gyrofs $dps');
   Future<bool> setImuOdr(int hz) => command('odr $hz');

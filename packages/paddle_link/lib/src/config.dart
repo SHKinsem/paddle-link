@@ -3,6 +3,8 @@
 final class PaddleConfig {
   static const rates = [10, 25, 50, 100, 200, 250, 500, 1000];
   static const hallAvgs = [1, 2, 4, 8, 16, 32];
+  static const hallAxesChoices = ['xyz', 'xz', 'x', 'z', 'y'];
+  static const hallOss = [1, 2, 4, 8, 16];
   static const hallRanges = [75, 150, 300]; // TMAG5170A2, mT
   static const accRanges = [2, 4, 8, 16]; // g
   static const gyroRanges = [125, 250, 500, 1000, 2000]; // dps
@@ -13,6 +15,12 @@ final class PaddleConfig {
   final bool ecoTiming, acqOn, streamOn;
   final bool hallOn, imuOn, magOn, norOn, lastApplyOk, usbPowered;
   final int hallAvg, hallRangeMt, accFsG, gyroFsDps, imuOdrHz;
+
+  /// paddle_bench 0.3+: converted Hall channels ("xyz", "z", ...), Hall reads
+  /// averaged per sample as set, and as actually used at the current rate.
+  final String hallAxes;
+  final int hallOs, hallOsEff;
+  final bool hasHallOs;
 
   /// False on paddle_bench 0.1, which has no `rng` line: the ranges are then
   /// the fixed 0.1 values and cannot be changed.
@@ -37,6 +45,10 @@ final class PaddleConfig {
     this.accFsG = 16,
     this.gyroFsDps = 2000,
     this.imuOdrHz = 208,
+    this.hallAxes = 'xyz',
+    this.hallOs = 1,
+    this.hallOsEff = 1,
+    this.hasHallOs = false,
     this.hasRanges = false,
     this.firmware = 'paddle_bench 0.1',
   });
@@ -81,6 +93,8 @@ final class PaddleConfig {
           hasRanges: true,
           firmware: m[6]?.trim() ?? 'paddle_bench 0.2',
         );
+      } else if ((m = RegExp(r'^hal2 axes (\w+), os (\d+)x, os_eff (\d+)x').firstMatch(l)) != null) {
+        c = c.copyWith(hallAxes: m![1], hallOs: int.parse(m[2]!), hallOsEff: int.parse(m[3]!), hasHallOs: true);
       }
     }
     return c;
@@ -104,6 +118,10 @@ final class PaddleConfig {
     int? accFsG,
     int? gyroFsDps,
     int? imuOdrHz,
+    String? hallAxes,
+    int? hallOs,
+    int? hallOsEff,
+    bool? hasHallOs,
     bool? hasRanges,
     String? firmware,
   }) => PaddleConfig(
@@ -124,6 +142,10 @@ final class PaddleConfig {
     accFsG: accFsG ?? this.accFsG,
     gyroFsDps: gyroFsDps ?? this.gyroFsDps,
     imuOdrHz: imuOdrHz ?? this.imuOdrHz,
+    hallAxes: hallAxes ?? this.hallAxes,
+    hallOs: hallOs ?? this.hallOs,
+    hallOsEff: hallOsEff ?? this.hallOsEff,
+    hasHallOs: hasHallOs ?? this.hasHallOs,
     hasRanges: hasRanges ?? this.hasRanges,
     firmware: firmware ?? this.firmware,
   );
@@ -144,6 +166,9 @@ final class PaddleConfig {
     'acc_fs_g': accFsG,
     'gyro_fs_dps': gyroFsDps,
     'imu_odr_hz': imuOdrHz,
+    if (hasHallOs) 'hall_axes': hallAxes,
+    if (hasHallOs) 'hall_os': hallOs,
+    if (hasHallOs) 'hall_os_eff': hallOsEff,
     'firmware': firmware,
   };
 
@@ -164,6 +189,10 @@ final class PaddleConfig {
       accFsG: i('acc_fs_g', 16),
       gyroFsDps: i('gyro_fs_dps', 2000),
       imuOdrHz: i('imu_odr_hz', 208),
+      hallAxes: j['hall_axes'] as String? ?? 'xyz',
+      hallOs: i('hall_os', 1),
+      hallOsEff: i('hall_os_eff', 1),
+      hasHallOs: j.containsKey('hall_os'),
       hasRanges: j.containsKey('hall_range_mt'),
       firmware: j['firmware'] as String? ?? 'paddle_bench',
     );

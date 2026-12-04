@@ -19,8 +19,17 @@ final class PaddleSample {
   bool get imuOn => flags & 4 != 0;
   bool get magOn => flags & 8 != 0;
 
+  /// paddle_bench 0.3+: Hall channel [axis] (0..2) was not converted (value is 0).
+  bool hallAxisOff(int axis) => flags & (0x10 << axis) != 0;
+
   /// Whether channel [c] (0..11) carries a measurement in this sample.
-  bool has(int c) => c < 3 ? hallOn : c < 9 ? imuOn : magOn;
+  bool has(int c) => PaddleSample.flagsHave(flags, c);
+
+  static bool flagsHave(int flags, int c) => c < 3
+      ? flags & 2 != 0 && flags & (0x10 << c) == 0
+      : c < 9
+      ? flags & 4 != 0
+      : flags & 8 != 0;
 }
 
 final class PaddleFormatException implements Exception {
