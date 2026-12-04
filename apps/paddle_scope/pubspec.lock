@@ -262,7 +262,7 @@ packages:
       path: "../../packages/paddle_link"
       relative: true
     source: path
-    version: "0.1.0"
+    version: "0.2.0"
   paddle_link_debug:
     dependency: "direct main"
     description:

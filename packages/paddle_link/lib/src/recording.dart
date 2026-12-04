@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'util.dart';
 import 'config.dart';
+import 'node.dart';
 import 'protocol.dart';
 
 /// Phone-side recording file (PBR1): the DATA notifications exactly as they
@@ -21,7 +22,17 @@ final class RecordingHeader {
   final DateTime startedAt;
   final String device, name;
   final PaddleConfig config;
-  const RecordingHeader({required this.startedAt, required this.device, required this.name, required this.config});
+
+  /// paddle_node: the calibration active when recording started; the CSV
+  /// then has its outputs as extra columns.
+  final PaddleCalibration? calibration;
+  const RecordingHeader({
+    required this.startedAt,
+    required this.device,
+    required this.name,
+    required this.config,
+    this.calibration,
+  });
 
   Map<String, Object> toJson() => {
     'format': 'PBR1',
@@ -29,6 +40,7 @@ final class RecordingHeader {
     'device': device,
     'name': name,
     'config': config.toJson(),
+    if (calibration != null) 'calibration': calibration!.toJson(),
   };
 
   static RecordingHeader fromJson(Map<String, Object?> j) => RecordingHeader(
@@ -36,6 +48,9 @@ final class RecordingHeader {
     device: j['device'] as String? ?? '',
     name: j['name'] as String? ?? '',
     config: PaddleConfig.fromJson((j['config'] as Map?)?.cast<String, Object?>() ?? const {}),
+    calibration: j['calibration'] is Map
+        ? PaddleCalibration.fromJson((j['calibration'] as Map).cast<String, Object?>())
+        : null,
   );
 }
 
@@ -210,8 +225,19 @@ final class RecordingData {
     out.writeln(
       '# samples $length, missing $missing, counter restarts $restarts${truncated ? ', file truncated' : ''}',
     );
-    out.writeln(['t_s', 'seq', ...Channels.csvNames, 'hall_crc_ok', 'hall_temp_C'].join(','));
+    final cal = header.calibration;
+    final outCols = cal == null
+        ? const <String>[]
+        : [for (final n in cal.outputNames) cal.unit.isEmpty ? n : '${n}_${cal.unit}'];
+    if (cal != null) {
+      out.writeln(
+        '# calibration id ${cal.id}: out = M (B - B0 - TC (T - TREF)), outputs ${cal.outputNames.join(' ')}'
+        '${cal.unit.isEmpty ? '' : ' in ${cal.unit}'}',
+      );
+    }
+    out.writeln(['t_s', 'seq', ...Channels.csvNames, 'hall_crc_ok', 'hall_temp_C', ...outCols].join(','));
     final s = c.scales;
+    final hallUt = s.hall * 1000;
     final k = List.generate(12, s.factor);
     final row = StringBuffer();
     for (var i = 0; i < length; i++) {
@@ -227,6 +253,15 @@ final class RecordingData {
       if (flags[i] & 2 != 0) row.write(flags[i] & 1);
       row.write(',');
       if (hasTemp(i)) row.write(PaddleSample.hallTempC(temp[i]).toStringAsFixed(2));
+      if (cal != null) {
+        final o = has(0, i) && has(1, i) && has(2, i)
+            ? cal.apply([for (var ch = 0; ch < 3; ch++) raw[ch * length + i] * hallUt], tempC(i))
+            : null;
+        for (var k = 0; k < outCols.length; k++) {
+          row.write(',');
+          if (o != null) row.write(o[k].toStringAsPrecision(6));
+        }
+      }
       out.writeln(row);
     }
   }

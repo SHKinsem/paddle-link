@@ -1,33 +1,92 @@
-/// BLE adapter for [PaddleTransport] on universal_ble (BSD-3-Clause).
+/// BLE side of paddle_link on universal_ble (BSD-3-Clause): [PaddleLink] to
+/// find and connect boards, [PaddleBleTransport] underneath it.
 library;
 
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:universal_ble/universal_ble.dart';
+import 'src/node.dart';
+import 'src/session.dart';
 import 'src/transport.dart';
 
 export 'package:universal_ble/universal_ble.dart' show BleDevice;
 
-/// The board answered but does not run paddle_bench (e.g. paddle_tdma_lab,
+/// The board answered but runs neither paddle_bench nor paddle_node (e.g. paddle_tdma_lab,
 /// which has only the text console and no sensor stream).
 final class PaddleWrongFirmwareException implements Exception {
   final bool hasConsole;
   const PaddleWrongFirmwareException({required this.hasConsole});
   @override
   String toString() => hasConsole
-      ? '这块板子运行的不是 paddle_bench（多半是 TDMA 实验固件 paddle_tdma_lab），它不发送传感器数据，'
-          '所以没有曲线可看。请给它刷 paddle_bench，刷好后蓝牙名会变成 PADDLE-BENCH。'
-      : '这块板子上没有 paddle_bench 的数据服务，请给它刷 paddle_bench 固件。';
+      ? '这块板子运行的既不是 paddle_bench 也不是 paddle_node（多半是 TDMA 实验固件 paddle_tdma_lab），它不发送传感器数据，'
+            '所以没有曲线可看。请给它刷 paddle_bench 或 paddle_node，刷好后蓝牙名会变成 PADDLE-BENCH 或 PADDLE-NODE-xxxx。'
+      : '这块板子上没有桨板数据服务，请给它刷 paddle_bench 或 paddle_node 固件。';
+}
+
+/// A board seen while scanning.
+final class PaddleBoard {
+  final String id, name;
+  final int? rssi;
+  final PaddleBoardKind kind;
+  const PaddleBoard({required this.id, required this.name, required this.kind, this.rssi});
+}
+
+/// Entry point for apps: scan, then connect to get a started [PaddleSession].
+///
+/// ```dart
+/// await PaddleLink.requestPermissions();
+/// final board = await PaddleLink.scan().firstWhere((b) => b.kind == PaddleBoardKind.node);
+/// final session = await PaddleLink.connect(board);
+/// session.readings.listen((r) => print('${r.tSeconds} ${r.outputs}'));
+/// ...
+/// await session.disconnect();
+/// session.dispose();
+/// ```
+abstract final class PaddleLink {
+  static Future<void> requestPermissions() => PaddleBleTransport.requestPermissions();
+
+  /// Boards nearby (each once), until [timeout].
+  static Stream<PaddleBoard> scan({Duration timeout = const Duration(seconds: 10)}) =>
+      PaddleBleTransport.scan(timeout: timeout).map(
+        (d) => PaddleBoard(
+          id: d.deviceId,
+          name: d.name ?? d.deviceId,
+          rssi: d.rssi,
+          kind: PaddleBoardKind.fromName(d.name),
+        ),
+      );
+
+  /// Connects and reads the board's parameters (and calibration on
+  /// paddle_node). Throws [PaddleWrongFirmwareException] for boards without
+  /// the sensor stream.
+  static Future<PaddleSession> connect(PaddleBoard board) => connectId(board.id, name: board.name);
+
+  static Future<PaddleSession> connectId(String id, {String? name}) async {
+    final t = await PaddleBleTransport.connect(id);
+    final s = PaddleSession(t, deviceName: name ?? id);
+    try {
+      await s.start();
+    } catch (_) {
+      await s.disconnect();
+      s.dispose();
+      rethrow;
+    }
+    return s;
+  }
 }
 
 final class PaddleBleTransport implements PaddleTransport {
   final String deviceId;
   final int mtu;
   final _gone = Completer<void>();
-  late final Stream<Uint8List> _console =
-      UniversalBle.characteristicValueStream(deviceId, PaddleGatt.nusTx).asBroadcastStream();
-  late final Stream<Uint8List> _data =
-      UniversalBle.characteristicValueStream(deviceId, PaddleGatt.data).asBroadcastStream();
+  late final Stream<Uint8List> _console = UniversalBle.characteristicValueStream(
+    deviceId,
+    PaddleGatt.nusTx,
+  ).asBroadcastStream();
+  late final Stream<Uint8List> _data = UniversalBle.characteristicValueStream(
+    deviceId,
+    PaddleGatt.data,
+  ).asBroadcastStream();
   StreamSubscription<bool>? _conn;
   PaddleBleTransport._(this.deviceId, this.mtu);
 
@@ -59,8 +118,7 @@ final class PaddleBleTransport implements PaddleTransport {
 
   /// Connects, asks for a large MTU (the board then asks for a 15 ms interval) and
   /// subscribes to the console and data characteristics.
-  static Future<PaddleBleTransport> connect(String deviceId,
-      {Duration timeout = const Duration(seconds: 20)}) async {
+  static Future<PaddleBleTransport> connect(String deviceId, {Duration timeout = const Duration(seconds: 20)}) async {
     await UniversalBle.connect(deviceId, timeout: timeout);
     try {
       final services = (await UniversalBle.discoverServices(deviceId)).map((s) => s.uuid.toLowerCase()).toSet();
@@ -70,7 +128,9 @@ final class PaddleBleTransport implements PaddleTransport {
       var mtu = 23;
       try {
         mtu = await UniversalBle.requestMtu(deviceId, 247);
-      } catch (_) {/* iOS negotiates on its own */}
+      } catch (_) {
+        /* iOS negotiates on its own */
+      }
       final t = PaddleBleTransport._(deviceId, mtu);
       t._console.listen((_) {});
       t._data.listen((_) {});
@@ -98,8 +158,7 @@ final class PaddleBleTransport implements PaddleTransport {
   Future<void> writeConsole(Uint8List bytes) async {
     for (var i = 0; i < bytes.length; i += 20) {
       final end = i + 20 < bytes.length ? i + 20 : bytes.length;
-      await UniversalBle.write(deviceId, PaddleGatt.nusService, PaddleGatt.nusRx,
-          Uint8List.sublistView(bytes, i, end));
+      await UniversalBle.write(deviceId, PaddleGatt.nusService, PaddleGatt.nusRx, Uint8List.sublistView(bytes, i, end));
     }
   }
 

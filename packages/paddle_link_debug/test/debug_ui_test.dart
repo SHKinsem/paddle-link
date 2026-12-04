@@ -112,4 +112,86 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     s.dispose();
   });
+
+  testWidgets('paddle_node: node panel, calibration and field zero', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final t = NodeTransport();
+    final s = PaddleSession(t, deviceName: 'PADDLE-NODE-1A2B');
+    unawaited(s.start());
+    await tester.pumpWidget(MaterialApp(home: PaddleDevicePage(session: s)));
+    for (var k = 0; k < 5; k++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(s.calibration, isNotNull, reason: s.log.join('|'));
+    t.dataCtl.add(PaddlePacket.encode([
+      PaddleSample(0, 0, Int16List.fromList([2184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 0x8F, 17582),
+    ], withTemp: true));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.textContaining('校准输出 bendA'), findsOneWidget);
+
+    await tester.tap(find.text('参数'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('自检正常'), findsOneWidget);
+    expect(find.textContaining('第 12 次开机'), findsOneWidget);
+    expect(find.textContaining('校准 20261204'), findsOneWidget);
+    await tester.tap(find.text('现场取零点'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('确定'));
+    for (var k = 0; k < 8; k++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(t.sent, contains('cal zero'));
+    expect(find.text('零点已更新并保存'), findsOneWidget);
+    expect(s.calibration!.b0[0], 111);
+
+    await tester.pumpWidget(const SizedBox());
+    s.dispose();
+  });
+}
+
+final class NodeTransport implements PaddleTransport {
+  final consoleCtl = StreamController<Uint8List>.broadcast(sync: true);
+  final dataCtl = StreamController<Uint8List>.broadcast(sync: true);
+  final gone = Completer<void>();
+  final sent = <String>[];
+  double b0x = 10;
+
+  @override
+  Stream<Uint8List> get console => consoleCtl.stream;
+  @override
+  Stream<Uint8List> get data => dataCtl.stream;
+  @override
+  Future<void> get disconnected => gone.future;
+  @override
+  Future<void> writeConsole(Uint8List bytes) async {
+    final cmd = String.fromCharCodes(bytes).trim();
+    sent.add(cmd);
+    final reply = switch (cmd) {
+      'status' => 'cfg rate 100 Hz, spi 1000 kHz, timing precise, acq on, stream on, tx 0 dBm\r\n'
+          'pwr hall on, imu on, mag on, nor on (last apply ok), usb yes\r\n'
+          'rng hall avg 32x range 150 mT, acc 16 g, gyro 2000 dps, odr 208 Hz, fw paddle_node 0.4.0\r\n'
+          'hal2 axes xyz, os 1x, os_eff 1x, tc off, xtemp on\r\n'
+          'node PADDLE-NODE-1A2B, boots 12, saved no, health ok (imu ok, hall ok), checks 3, bad 0, reinit 0, temp 24.3 C\r\n'
+          'cal id 20261204, outputs bendA, unit kg, tref 23.50 C\r\n'
+          'stats frames 0, late 0\r\n',
+      'cal show' => 'active: valid, id 20261204, unit kg\r\n'
+          '  m 0 bendA: 0.001 0 0\r\n  m 1 -: 0 0 0\r\n  m 2 -: 0 0 0\r\n'
+          '  b0 ${b0x.toStringAsFixed(2)} 0.00 0.00 uT, tc 0 0 0 uT/C, tref 23.50 C\r\n',
+      'cal zero' => 'zeroing: keep the paddle still for 2 s\r\n'
+          'cal zero saved: b0 111.00 0.00 0.00 uT, tref 24.30 C (200 samples)\r\n',
+      _ => 'ok\r\n',
+    };
+    if (cmd == 'cal zero') b0x = 111;
+    scheduleMicrotask(() => consoleCtl.add(Uint8List.fromList(reply.codeUnits)));
+  }
+
+  @override
+  Future<Uint8List> readStats() async => Uint8List(52);
+  @override
+  Future<void> close() async {
+    if (!gone.isCompleted) gone.complete();
+  }
 }

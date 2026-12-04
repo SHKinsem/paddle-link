@@ -5,12 +5,19 @@ import 'util.dart';
 import 'config.dart';
 import 'console.dart';
 import 'live.dart';
+import 'node.dart';
 import 'protocol.dart';
+import 'reading.dart';
 import 'recording.dart';
 import 'transport.dart';
 
-/// One connected board: live data, parameters, phone-side recording.
-/// Pure state + logic; widgets only render it.
+/// One connected board: data streams, parameters, calibration, phone-side
+/// recording. Pure state + logic; widgets only render it.
+///
+/// For a product app the useful parts are [readings] (physical units and
+/// calibrated outputs), [samples] (raw), [config] / [node] / [calibration],
+/// the typed setters and [calZero]. Listeners are notified at most 10 times
+/// a second; the streams carry every sample.
 final class PaddleSession extends ChangeNotifier {
   final PaddleTransport transport;
   final String deviceName;
@@ -20,6 +27,19 @@ final class PaddleSession extends ChangeNotifier {
   final Duration statsPeriod;
 
   PaddleConfig config = const PaddleConfig();
+
+  /// paddle_node only: health, boot count, settings saved ([NodeStatus]).
+  NodeStatus? node;
+
+  /// paddle_node only: the active calibration as named in `status`.
+  CalSummary? calSummary;
+
+  /// paddle_node only: the active calibration's numbers (from `cal show`);
+  /// [readings] carry outputs computed with it.
+  PaddleCalibration? calibration;
+
+  /// Calibrated outputs of the newest sample that had all Hall axes.
+  List<double>? latestOutputs;
   PaddleStats? stats;
   bool connected = true, busy = false;
   String? lastError;
@@ -35,6 +55,24 @@ final class PaddleSession extends ChangeNotifier {
   List<double>? hallZero;
 
   RecordingWriter? recorder;
+
+  final _samples = StreamController<PaddleSample>.broadcast();
+  final _readings = StreamController<PaddleReading>.broadcast();
+  final BoardClock _clock = BoardClock();
+
+  /// Every decoded sample, raw counts, in arrival order.
+  Stream<PaddleSample> get samples => _samples.stream;
+
+  /// Every sample in physical units with calibrated outputs (see
+  /// [PaddleReading]). Units follow [config]; a range change applies from
+  /// the next sample on.
+  Stream<PaddleReading> get readings => _readings.stream;
+
+  /// Firmware family, from the `fw` field once [start] has read it.
+  PaddleBoardKind get kind {
+    final k = PaddleBoardKind.fromFirmware(config.firmware);
+    return k == PaddleBoardKind.unknown ? PaddleBoardKind.fromName(deviceName) : k;
+  }
 
   StreamSubscription<Uint8List>? _dataSub;
   StreamSubscription<String>? _lineSub;
@@ -61,6 +99,7 @@ final class PaddleSession extends ChangeNotifier {
     // paddle_bench 0.3: have the chip temperature sent with every sample, so
     // recordings carry what temperature compensation needs.
     if (connected && config.hasTempco && !config.xtemp) await command('xtemp on');
+    if (connected && calSummary != null) await refreshCalibration();
     await _pollStats();
   }
 
@@ -79,10 +118,17 @@ final class PaddleSession extends ChangeNotifier {
       return;
     }
     recorder?.add(p);
+    final wantSamples = _samples.hasListener, wantReadings = _readings.hasListener;
+    final scales = config.scales;
     for (final x in s) {
       gaps.accept(x.seq);
       live.add(x);
+      final tUs = _clock.toMicros(x.tUs);
+      if (wantSamples) _samples.add(x);
+      if (wantReadings) _readings.add(PaddleReading.of(x, tUs, scales, calibration));
     }
+    final cal = calibration;
+    if (cal != null && s.isNotEmpty) latestOutputs = cal.applySample(s.last, scales.hallRangeMt) ?? latestOutputs;
     received += s.length;
     _rxInWindow += s.length;
     _dirty = true;
@@ -118,7 +164,7 @@ final class PaddleSession extends ChangeNotifier {
   }
 
   Future<void> refreshConfig() => _guard(() async {
-    _applyConfig(await console.status());
+    _applyStatus(await console.statusLines());
   });
 
   /// Sends one console command and re-reads the configuration.
@@ -129,13 +175,24 @@ final class PaddleSession extends ChangeNotifier {
     _log('→ $cmd');
     await console.ask(cmd);
     gaps.restart();
-    _applyConfig(await console.status());
+    _applyStatus(await console.statusLines());
   });
 
   /// While recording only these leave the data unchanged.
   static bool _safeWhileRecording(String cmd) {
     final verb = cmd.trim().split(RegExp(r'\s+')).first;
     return const {'help', 'status', 'led'}.contains(verb);
+  }
+
+  void _applyStatus(List<String> lines) {
+    _applyConfig(PaddleConfig.parseStatus(lines));
+    node = NodeStatus.parse(lines);
+    final cs = CalSummary.parse(lines);
+    if (cs == null || !cs.valid) {
+      calibration = null;
+      latestOutputs = null;
+    }
+    calSummary = cs;
   }
 
   /// Takes a new configuration. When the unit scales changed, samples already
@@ -168,7 +225,7 @@ final class PaddleSession extends ChangeNotifier {
       );
       if (!_safeWhileRecording(cmd) && connected) {
         gaps.restart();
-        _applyConfig(await console.status());
+        _applyStatus(await console.statusLines());
       }
     } catch (e) {
       _log('! $e');
@@ -193,6 +250,57 @@ final class PaddleSession extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  // ------------------------------------------------------------ paddle_node
+  /// Reads the active calibration's numbers with `cal show`.
+  Future<bool> refreshCalibration() => _guard(() async {
+    final lines = await console.ask('cal show', until: (l) => l.trim().startsWith('b0 '));
+    // An unsaved edit block may follow the active one; let it pass.
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final c = PaddleCalibration.parseShow(lines);
+    calibration = c != null && c.valid ? c : null;
+  });
+
+  /// Re-zeros the calibration after (re)mounting: the board averages the Hall
+  /// field for 2 s (keep the paddle still), stores it as B0 and the chip
+  /// temperature as TREF. Needs a saved calibration and `hallaxes xyz`.
+  Future<bool> calZero() => _guard(() async {
+    if (recording) throw const PaddleCommandException('cal zero', '录制中不能取零点，先停止录制');
+    _log('→ cal zero');
+    final lines = await console.ask(
+      'cal zero',
+      until: (l) => l.startsWith('cal zero'),
+      timeout: const Duration(seconds: 8),
+    );
+    final last = lines.last;
+    if (!last.startsWith('cal zero saved')) throw PaddleCommandException('cal zero', last);
+    _applyStatus(await console.statusLines());
+    final c = PaddleCalibration.parseShow(await console.ask('cal show', until: (l) => l.trim().startsWith('b0 ')));
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    calibration = c != null && c.valid ? c : null;
+  });
+
+  /// Makes [cal] the board's saved, active calibration.
+  Future<bool> writeCalibration(PaddleCalibration cal) => _guard(() async {
+    if (recording) throw const PaddleCommandException('cal', '录制中不能改校准，先停止录制');
+    for (final cmd in cal.toCommands()) {
+      _log('→ $cmd');
+      await console.ask(cmd);
+    }
+    _applyStatus(await console.statusLines());
+    final c = PaddleCalibration.parseShow(await console.ask('cal show', until: (l) => l.trim().startsWith('b0 ')));
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    calibration = c != null && c.valid ? c : null;
+  });
+
+  /// Deletes the board's calibration.
+  Future<bool> clearCalibration() => command('cal clear');
+
+  /// Stores the current parameters as the board's power-on defaults.
+  Future<bool> saveSettings() => command('save');
+
+  /// Forgets the saved parameters; the board goes back to its built-in defaults.
+  Future<bool> restoreDefaults() => command('defaults');
 
   // ------------------------------------------------------------ parameters
   Future<bool> setRate(int hz) => command('rate $hz');
@@ -245,11 +353,18 @@ final class PaddleSession extends ChangeNotifier {
   Future<void> startRecording(Directory dir, String name) async {
     if (recorder != null) return;
     final now = DateTime.now();
-    final stamp = '${now.year}${_pad2(now.month)}${_pad2(now.day)}-${_pad2(now.hour)}${_pad2(now.minute)}${_pad2(now.second)}';
+    final stamp =
+        '${now.year}${_pad2(now.month)}${_pad2(now.day)}-${_pad2(now.hour)}${_pad2(now.minute)}${_pad2(now.second)}';
     final file = File('${dir.path}/$stamp${Pbr.ext}');
     recorder = await RecordingWriter.create(
       file,
-      RecordingHeader(startedAt: now, device: deviceName, name: name.isEmpty ? stamp : name, config: config),
+      RecordingHeader(
+        startedAt: now,
+        device: deviceName,
+        name: name.isEmpty ? stamp : name,
+        config: config,
+        calibration: calibration,
+      ),
     );
     notifyListeners();
   }
@@ -282,6 +397,8 @@ final class PaddleSession extends ChangeNotifier {
     _dataSub?.cancel();
     _lineSub?.cancel();
     _stopRecordingQuietly();
+    unawaited(_samples.close());
+    unawaited(_readings.close());
     unawaited(console.close());
     super.dispose();
   }

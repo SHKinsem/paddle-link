@@ -105,7 +105,7 @@ class _PaddleScanPageState extends State<PaddleScanPage> {
             ),
           ListTile(
             title: Text(_scanning ? '正在找板子…' : '找到 ${list.length} 块板子'),
-            subtitle: const Text('板子要运行 paddle_bench 固件（蓝牙名 PADDLE-BENCH）'),
+            subtitle: const Text('板子要运行 paddle_bench 或 paddle_node 固件（蓝牙名 PADDLE-BENCH / PADDLE-NODE-xxxx）'),
             trailing: _scanning
                 ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
                 : FilledButton.tonal(onPressed: _startScan, child: const Text('重新扫描')),
@@ -117,7 +117,7 @@ class _PaddleScanPageState extends State<PaddleScanPage> {
               title: Text(d.name ?? '(无名称)'),
               subtitle: Text(
                 '${d.deviceId}   信号 ${d.rssi ?? '?'} dBm'
-                '${(d.name ?? '').startsWith('PADDLE-LAB') ? '\nTDMA 实验固件，没有曲线数据，需要先刷 paddle_bench' : ''}',
+                '${(d.name ?? '').startsWith('PADDLE-LAB') ? '\nTDMA 实验固件，没有曲线数据，需要先刷 paddle_bench 或 paddle_node' : ''}',
               ),
               isThreeLine: (d.name ?? '').startsWith('PADDLE-LAB'),
               trailing: _connecting == d.deviceId

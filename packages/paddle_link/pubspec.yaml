@@ -1,6 +1,6 @@
 name: paddle_link
-description: "Phone receiver for the paddle Hall board bench firmware paddle_bench - live Hall, IMU and mag stream, console parameters, phone-side recordings."
-version: 0.1.0
+description: "Phone link to the paddle Hall boards (paddle_bench, paddle_node) - sample and reading streams, calibration, parameters, phone-side recordings. No UI."
+version: 0.2.0
 publish_to: none
 environment:
   sdk: '>=3.9.0 <4.0.0'

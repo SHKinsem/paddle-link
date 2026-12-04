@@ -409,6 +409,11 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
           if (st != null && (st.ringDrops > 0 || st.notifyFail > 0))
             Text('板端丢 ${st.ringDrops}  发送失败 ${st.notifyFail}', style: TextStyle(color: theme.colorScheme.error)),
           if (s.hallZero != null) const Text('霍尔已去零点'),
+          if (s.calibration != null && s.latestOutputs != null)
+            Text(
+              '校准输出 ${[for (final (i, n) in s.calibration!.outputNames.indexed) '$n ${s.latestOutputs![i].toStringAsPrecision(3)}'].join('  ')}'
+              '${s.calibration!.unit.isEmpty ? '' : ' ${s.calibration!.unit}'}',
+            ),
           if (s.live.length > 0 && s.live.tempC(s.live.length - 1) != null)
             ValueListenableBuilder(
               valueListenable: _frame,
@@ -557,6 +562,7 @@ class ParamsTab extends StatelessWidget {
       children: [
         if (s.recording) const ListTile(leading: Icon(Icons.lock), title: Text('录制中，参数已锁定。停止录制后再改。')),
         if (s.busy) const LinearProgressIndicator(),
+        if (s.node != null || s.calSummary != null) ...NodeSection.build(context, s, header, locked),
         header('采样'),
         choice('采样频率', '霍尔 + IMU + 磁力计一起采；实测 1000 Hz 也 0 丢包', PaddleConfig.rates, c.rateHz, (v) => '$v Hz', s.setRate),
         sw('省电定时 (eco)', '只用系统节拍，抖动约 1 ms，测功耗时用', c.ecoTiming, s.setTiming),
@@ -739,4 +745,131 @@ class _ConsoleTabState extends State<ConsoleTab> {
       ],
     );
   }
+}
+
+// ---------------------------------------------------------------- paddle_node
+
+/// Node health, saved settings and calibration (paddle_node 0.4+).
+abstract final class NodeSection {
+  static List<Widget> build(
+    BuildContext context,
+    PaddleSession s,
+    Widget Function(String) header,
+    bool locked,
+  ) {
+    final n = s.node;
+    final cs = s.calSummary;
+    final cal = s.calibration;
+    final err = TextStyle(color: Theme.of(context).colorScheme.error);
+    String ok(bool v) => v ? '正常' : '故障';
+    return [
+      header('节点（paddle_node）'),
+      if (n != null)
+        ListTile(
+          dense: true,
+          leading: Icon(n.healthOk ? Icons.check_circle_outline : Icons.error_outline),
+          title: Text(
+            '自检${ok(n.healthOk)}：IMU ${ok(n.imuOk)}，霍尔 ${ok(n.hallOk)}',
+            style: n.healthOk ? null : err,
+          ),
+          subtitle: Text(
+            '${n.name}，第 ${n.boots} 次开机，自检 ${n.checks} 次 / 异常 ${n.bad} 次 / 重新初始化 ${n.reinits} 次'
+            '${n.tempC == null ? '' : '，霍尔芯片 ${n.tempC!.toStringAsFixed(1)} °C'}',
+          ),
+        ),
+      if (n != null)
+        ListTile(
+          dense: true,
+          title: Text(n.settingsSaved ? '当前参数已存为开机默认' : '板子用的是出厂默认参数（改过的参数断电会丢）'),
+          subtitle: Wrap(
+            spacing: 8,
+            children: [
+              ActionChip(label: const Text('把当前参数存为开机默认'), onPressed: locked ? null : s.saveSettings),
+              ActionChip(
+                label: const Text('恢复出厂默认'),
+                onPressed: locked
+                    ? null
+                    : () async {
+                        if (await _confirm(context, '恢复出厂默认参数？', '板子上保存的参数会被删除（校准不受影响）。')) {
+                          await s.restoreDefaults();
+                        }
+                      },
+              ),
+            ],
+          ),
+        ),
+      if (cs != null && !cs.valid)
+        const ListTile(
+          dense: true,
+          leading: Icon(Icons.info_outline),
+          title: Text('板子上还没有校准'),
+          subtitle: Text('用电脑上的 pc/node_cal.py 写入校准后，这里会显示校准输出，也能现场取零点。'),
+        ),
+      if (cs != null && cs.valid)
+        ListTile(
+          dense: true,
+          leading: const Icon(Icons.tune),
+          title: Text(
+            '校准 ${cs.id}：输出 ${cs.outputs.join(' / ')}${cs.unit.isEmpty ? '' : '（${cs.unit}）'}',
+          ),
+          subtitle: Text(
+            cal == null
+                ? '参考温度 ${cs.tref.toStringAsFixed(2)} °C（系数还没读到）'
+                : '零点 B0 ${cal.b0.map((v) => v.toStringAsFixed(1)).join(' / ')} µT，'
+                      '参考温度 ${cal.tref.toStringAsFixed(2)} °C\n'
+                      '${[for (final i in cal.usedRows) '${cal.names[i].isEmpty ? 'out${i + 1}' : cal.names[i]} = '
+                          '${cal.m[3 * i].toStringAsPrecision(4)}·Bx + ${cal.m[3 * i + 1].toStringAsPrecision(4)}·By + '
+                          '${cal.m[3 * i + 2].toStringAsPrecision(4)}·Bz'].join('\n')}',
+          ),
+          isThreeLine: cal != null,
+        ),
+      if (cs != null && cs.valid)
+        ListTile(
+          dense: true,
+          subtitle: Wrap(
+            spacing: 8,
+            children: [
+              ActionChip(
+                avatar: const Icon(Icons.adjust, size: 18),
+                label: const Text('现场取零点'),
+                onPressed: locked || s.config.hallAxes != 'xyz' || !s.config.hallOn
+                    ? null
+                    : () async {
+                        if (!await _confirm(
+                          context,
+                          '现场取零点',
+                          '桨不受力、保持静止 2 秒。板子取这 2 秒的平均磁场作为新零点，并记下当前芯片温度，然后保存。',
+                        )) {
+                          return;
+                        }
+                        final done = await s.calZero();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(done ? '零点已更新并保存' : '取零点失败：${s.lastError ?? ''}')),
+                          );
+                        }
+                      },
+              ),
+              ActionChip(label: const Text('重新读取校准'), onPressed: locked ? null : s.refreshCalibration),
+            ],
+          ),
+        ),
+      if (cs != null && cs.valid && (s.config.hallAxes != 'xyz' || !s.config.hallOn))
+        ListTile(dense: true, title: Text('取零点需要霍尔开启且三轴都转换（hallaxes xyz）', style: err)),
+    ];
+  }
+
+  static Future<bool> _confirm(BuildContext context, String title, String body) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text(title),
+          content: Text(body),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('确定')),
+          ],
+        ),
+      ) ??
+      false;
 }

@@ -75,6 +75,9 @@ final class PaddleConsole {
   Future<PaddleConfig> status() async =>
       PaddleConfig.parseStatus(await ask('status', until: (l) => l.startsWith('stats ')));
 
+  /// The raw `status` lines (cfg, pwr, rng, hal2, node, cal, stats …).
+  Future<List<String>> statusLines() => ask('status', until: (l) => l.startsWith('stats '));
+
   Future<void> close() async {
     await _sub?.cancel();
     await _lines.close();
