@@ -1,0 +1,18 @@
+name: paddle_link_debug
+description: "Debug screens for the paddle boards on top of paddle_link - scan list, live curves, parameters, console, recordings."
+version: 0.2.0
+publish_to: none
+environment:
+  sdk: '>=3.9.0 <4.0.0'
+  flutter: '>=3.35.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  share_plus: 12.0.2
+  path_provider: 2.1.5
+  paddle_link:
+    path: ../paddle_link
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0

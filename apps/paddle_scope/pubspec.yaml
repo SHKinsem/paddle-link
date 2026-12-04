@@ -34,10 +34,8 @@ dependencies:
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
-  share_plus: 12.0.2
-  path_provider: 2.1.5
-  paddle_link:
-    path: ../packages/paddle_link
+  paddle_link_debug:
+    path: ../../packages/paddle_link_debug
 
 dev_dependencies:
   flutter_test:

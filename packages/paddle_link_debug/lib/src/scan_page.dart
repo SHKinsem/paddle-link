@@ -5,26 +5,16 @@ import 'package:paddle_link/paddle_link_ble.dart';
 import 'device_page.dart';
 import 'recordings_page.dart';
 
-void main() => runApp(const PaddleScopeApp());
-
-class PaddleScopeApp extends StatelessWidget {
-  const PaddleScopeApp({super.key});
+/// Finds paddle boards nearby and opens the debug page for the one tapped.
+/// [title] is shown in the app bar.
+class PaddleScanPage extends StatefulWidget {
+  final String title;
+  const PaddleScanPage({super.key, this.title = '桨板曲线'});
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: '桨板曲线',
-    theme: ThemeData(colorSchemeSeed: const Color(0xFF00796B), useMaterial3: true),
-    darkTheme: ThemeData(colorSchemeSeed: const Color(0xFF00796B), brightness: Brightness.dark, useMaterial3: true),
-    home: const ScanPage(),
-  );
+  State<PaddleScanPage> createState() => _PaddleScanPageState();
 }
 
-class ScanPage extends StatefulWidget {
-  const ScanPage({super.key});
-  @override
-  State<ScanPage> createState() => _ScanPageState();
-}
-
-class _ScanPageState extends State<ScanPage> {
+class _PaddleScanPageState extends State<PaddleScanPage> {
   final _found = <String, BleDevice>{};
   StreamSubscription<BleDevice>? _scan;
   bool _scanning = false;
@@ -80,7 +70,7 @@ class _ScanPageState extends State<ScanPage> {
       if (mounted) setState(() => _connecting = null);
     }
     if (!mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => DevicePage(session: session!)));
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => PaddleDevicePage(session: session!)));
     await session.disconnect();
     session.dispose();
     if (mounted) _startScan();
@@ -97,12 +87,12 @@ class _ScanPageState extends State<ScanPage> {
     final list = _found.values.toList()..sort((a, b) => (b.rssi ?? -200).compareTo(a.rssi ?? -200));
     return Scaffold(
       appBar: AppBar(
-        title: const Text('桨板曲线'),
+        title: Text(widget.title),
         actions: [
           TextButton.icon(
             icon: const Icon(Icons.folder_open),
             label: const Text('已保存'),
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RecordingsPage())),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PaddleRecordingsPage())),
           ),
         ],
       ),

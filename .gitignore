@@ -1,0 +1,8 @@
+**/.dart_tool/
+**/build/
+.cache/
+*.jks
+*.keystore
+**/local.properties
+**/.flutter-plugins
+**/.flutter-plugins-dependencies

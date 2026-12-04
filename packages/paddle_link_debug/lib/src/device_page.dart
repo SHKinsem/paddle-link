@@ -7,14 +7,14 @@ import 'chart.dart';
 import 'recordings_page.dart';
 import 'store.dart';
 
-class DevicePage extends StatefulWidget {
+class PaddleDevicePage extends StatefulWidget {
   final PaddleSession session;
-  const DevicePage({super.key, required this.session});
+  const PaddleDevicePage({super.key, required this.session});
   @override
-  State<DevicePage> createState() => _DevicePageState();
+  State<PaddleDevicePage> createState() => _PaddleDevicePageState();
 }
 
-class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateMixin {
+class _PaddleDevicePageState extends State<PaddleDevicePage> with SingleTickerProviderStateMixin {
   PaddleSession get s => widget.session;
   String? _savedNote;
   final view = LiveViewSettings();
@@ -47,7 +47,7 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
             content: const Text('录制已保存到手机'),
             action: SnackBarAction(
               label: '查看',
-              onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RecordingsPage())),
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PaddleRecordingsPage())),
             ),
           ),
         );

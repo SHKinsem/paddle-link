@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
-import 'package:link_core/link_core.dart';
+import 'util.dart';
 import 'config.dart';
 import 'transport.dart';
 

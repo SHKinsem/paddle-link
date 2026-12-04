@@ -6,13 +6,13 @@ import 'chart.dart';
 import 'device_page.dart' show setLandscape;
 import 'store.dart';
 
-class RecordingsPage extends StatefulWidget {
-  const RecordingsPage({super.key});
+class PaddleRecordingsPage extends StatefulWidget {
+  const PaddleRecordingsPage({super.key});
   @override
-  State<RecordingsPage> createState() => _RecordingsPageState();
+  State<PaddleRecordingsPage> createState() => _PaddleRecordingsPageState();
 }
 
-class _RecordingsPageState extends State<RecordingsPage> {
+class _PaddleRecordingsPageState extends State<PaddleRecordingsPage> {
   List<SavedRecording>? _items;
   String? _busy;
 
@@ -124,7 +124,7 @@ class _RecordingsPageState extends State<RecordingsPage> {
                         ),
                         onTap: h == null
                             ? null
-                            : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ViewerPage(saved: r))),
+                            : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => PaddleViewerPage(saved: r))),
                         trailing: PopupMenuButton<String>(
                           onSelected: (v) => switch (v) {
                             'csv' => _exportCsv(r),
@@ -155,14 +155,14 @@ String _date(DateTime d) =>
     '${d.month}/${d.day} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}:${d.second.toString().padLeft(2, '0')}';
 
 // ---------------------------------------------------------------- viewer
-class ViewerPage extends StatefulWidget {
+class PaddleViewerPage extends StatefulWidget {
   final SavedRecording saved;
-  const ViewerPage({super.key, required this.saved});
+  const PaddleViewerPage({super.key, required this.saved});
   @override
-  State<ViewerPage> createState() => _ViewerPageState();
+  State<PaddleViewerPage> createState() => _PaddleViewerPageState();
 }
 
-class _ViewerPageState extends State<ViewerPage> {
+class _PaddleViewerPageState extends State<PaddleViewerPage> {
   @override
   void dispose() {
     setLandscape(null);

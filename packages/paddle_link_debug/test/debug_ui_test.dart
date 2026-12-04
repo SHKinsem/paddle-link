@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paddle_link/paddle_link.dart';
-import 'package:paddle_scope/device_page.dart';
+import 'package:paddle_link_debug/paddle_link_debug.dart';
 
 final class FakeTransport implements PaddleTransport {
   final consoleCtl = StreamController<Uint8List>.broadcast(sync: true);
@@ -49,7 +49,7 @@ void main() {
     final t = FakeTransport();
     final s = PaddleSession(t, deviceName: 'PADDLE-BENCH');
     unawaited(s.start());
-    await tester.pumpWidget(MaterialApp(home: DevicePage(session: s)));
+    await tester.pumpWidget(MaterialApp(home: PaddleDevicePage(session: s)));
     for (var k = 0; k < 5; k++) {
       await tester.pump(const Duration(milliseconds: 50));
     }

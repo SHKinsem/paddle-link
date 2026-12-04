@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
-import 'package:link_core/link_core.dart';
+import 'util.dart';
 import 'config.dart';
 import 'protocol.dart';
 

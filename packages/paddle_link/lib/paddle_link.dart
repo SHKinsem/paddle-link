@@ -5,7 +5,7 @@
 /// lives in paddle_link_ble.dart.
 library;
 
-export 'package:link_core/link_core.dart' show SerialQueue, SequenceTracker, WrappingSequenceTracker;
+export 'src/util.dart' show SerialQueue, SequenceTracker, WrappingSequenceTracker;
 
 export 'src/protocol.dart';
 export 'src/config.dart';

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:link_core/link_core.dart';
+import 'util.dart';
 import 'config.dart';
 import 'console.dart';
 import 'live.dart';
@@ -245,7 +245,7 @@ final class PaddleSession extends ChangeNotifier {
   Future<void> startRecording(Directory dir, String name) async {
     if (recorder != null) return;
     final now = DateTime.now();
-    final stamp = '${now.year}${_2(now.month)}${_2(now.day)}-${_2(now.hour)}${_2(now.minute)}${_2(now.second)}';
+    final stamp = '${now.year}${_pad2(now.month)}${_pad2(now.day)}-${_pad2(now.hour)}${_pad2(now.minute)}${_pad2(now.second)}';
     final file = File('${dir.path}/$stamp${Pbr.ext}');
     recorder = await RecordingWriter.create(
       file,
@@ -269,7 +269,7 @@ final class PaddleSession extends ChangeNotifier {
     unawaited(r?.close());
   }
 
-  static String _2(int v) => v.toString().padLeft(2, '0');
+  static String _pad2(int v) => v.toString().padLeft(2, '0');
 
   Future<void> disconnect() async {
     await stopRecording();
