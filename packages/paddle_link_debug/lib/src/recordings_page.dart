@@ -124,7 +124,9 @@ class _PaddleRecordingsPageState extends State<PaddleRecordingsPage> {
                         ),
                         onTap: h == null
                             ? null
-                            : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => PaddleViewerPage(saved: r))),
+                            : () => Navigator.of(
+                                context,
+                              ).push(MaterialPageRoute(builder: (_) => PaddleViewerPage(saved: r))),
                         trailing: PopupMenuButton<String>(
                           onSelected: (v) => switch (v) {
                             'csv' => _exportCsv(r),

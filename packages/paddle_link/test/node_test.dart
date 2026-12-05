@@ -11,7 +11,7 @@ final class FakeNode implements PaddleTransport {
   final dataCtl = StreamController<Uint8List>.broadcast(sync: true);
   final gone = Completer<void>();
   final sent = <String>[];
-  bool calValid = true, editPending = false;
+  bool calValid = true, editPending = false, v05 = false;
   double b0x = 10;
   String axes = 'xyz';
 
@@ -21,8 +21,11 @@ final class FakeNode implements PaddleTransport {
     'ble connected, mtu 247, interval 12 x1.25 ms',
     'rng hall avg 32x range 150 mT, acc 16 g, gyro 2000 dps, odr 208 Hz, fw paddle_node 0.4.0',
     'hal2 axes $axes, os 1x, os_eff 1x, tc off, xtemp on',
-    'node PADDLE-NODE-1A2B, boots 12, saved yes, health ok (imu ok, hall FAIL), checks 340, bad 2, reinit 1, temp 24.3 C',
+    'node PADDLE-NODE-1A2B, boots 12, saved yes, health ok (imu ok, hall FAIL), checks 340, bad 2, reinit 1, temp 24.3 C'
+        '${v05 ? ', imu lsm6dso32 (detected)' : ''}',
     calValid ? 'cal id 20261204, outputs bendA - twist, unit kg, tref 23.50 C' : 'cal none',
+    if (v05) 'bat 3.921 V ~70 %, charging yes, usb yes, ntc cell 24.1 C, ntc mag not fitted',
+    if (v05) 'link node, slot 2+1, locked, beacons 100, missed 0, sent 10, acked 10, backlog 0, dropped 0, adv on',
     'stats frames 10, late 0, maxLate 3 us, acq avg 120 max 140 us, ringDrop 0, notifyFail 0, hallCrc 0, sent 10, uptime 5 s',
   ];
 
@@ -240,6 +243,61 @@ void main() {
     final rows = lines.where((l) => !l.startsWith('#') && !l.startsWith('t_s')).toList();
     expect(double.parse(rows[0].split(',')[16]), closeTo(0.001 * (2184 * 150000 / 32768 - 10 - 2.5), 1e-4));
     expect(rows[1].split(',').sublist(16), ['', '', '']); // X off: no outputs
+    s.dispose();
+    await dir.delete(recursive: true);
+  });
+
+  test('paddle_node 0.5 status: imu part, battery, link', () {
+    final f = FakeNode()..v05 = true;
+    final n = NodeStatus.parse(f.status)!;
+    expect(n.tempC, 24.3);
+    expect(n.imuPart, 'lsm6dso32');
+    expect(n.imuPartHow, 'detected');
+    expect(n.isDso32, isTrue);
+    expect(NodeStatus.parse(FakeNode().status)!.imuPart, isNull);
+    final p = PowerStatus.parse(f.status)!;
+    expect(p.volts, 3.921);
+    expect(p.percent, 70);
+    expect(p.charging && p.usb, isTrue);
+    expect(p.noBattery, isFalse);
+    expect(p.ntcC, {'cell': 24.1, 'mag': null});
+    expect(p.ntcNotes, {'mag': 'not fitted'});
+    final none = PowerStatus.parse([
+      'bat none (charger output 4.10-4.20 V), charging no, usb yes, ntc cell open, ntc mag not fitted',
+    ])!;
+    expect(none.noBattery, isTrue);
+    expect(none.volts, isNull);
+    expect(PowerStatus.parse(['bat trim 1.0160 (raw 3800 mV -> 3861 mV)']), isNull);
+    final l = LinkStatus.parse(f.status)!;
+    expect(l.role, 'node');
+    expect(l.locked, isTrue);
+    expect(LinkStatus.parse(['link hub, slots 4, frames 1, rx 0, crcErr 0, nodes 0, fwd off, adv on'])!.role, 'hub');
+    expect(LinkStatus.parse(['link off, adv on'])!.role, 'off');
+    expect(PowerStatus.parse(FakeNode().status), isNull);
+    expect(LinkStatus.parse(FakeNode().status), isNull);
+    expect(Scales(accFsG: 32).acc, closeTo(0.000976, 1e-9));
+  });
+
+  test('RGB: scaling and the rgb command, allowed while recording', () async {
+    expect(RgbColor.scaled(const RgbColor(255, 160, 0), 3), const RgbColor(3, 2, 0));
+    expect(RgbColor.scaled(const RgbColor(255, 255, 255), 255), const RgbColor(255, 255, 255));
+    expect(RgbColor.scaled(const RgbColor(255, 1, 0), 3), const RgbColor(3, 1, 0)); // a lit channel stays lit
+    expect(RgbColor.scaled(const RgbColor(255, 0, 0), 0).isOff, isTrue);
+    final t = FakeNode()..v05 = true;
+    final s = PaddleSession(t, deviceName: 'PADDLE-NODE-3041');
+    await s.start();
+    expect(s.hasRgb, isTrue);
+    expect(s.power!.percent, 70);
+    expect(s.link!.role, 'node');
+    final dir = await Directory.systemTemp.createTemp('pbr');
+    await s.startRecording(dir, '');
+    expect(await s.setRgb(const RgbColor(3, 0, 0)), isTrue, reason: s.lastError);
+    expect(s.rgb, const RgbColor(3, 0, 0));
+    expect(await s.setRgb(const RgbColor(0, 0, 0)), isTrue);
+    expect(await s.setRgb(const RgbColor(1, 2, 3), count: 4), isTrue);
+    expect(t.sent, containsAllInOrder(['rgb 3 0 0', 'rgb off', 'rgb 1 2 3 4']));
+    expect(await s.setRate(200), isFalse); // still locked while recording
+    await s.stopRecording();
     s.dispose();
     await dir.delete(recursive: true);
   });

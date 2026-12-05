@@ -56,11 +56,17 @@ void main() {
     expect(t.sent, ['status'], reason: s.log.join('|') + (s.lastError ?? ''));
     expect(s.config.hasRanges, isTrue, reason: '${s.log} ${s.busy} ${s.lastError}');
     for (var k = 0; k < 20; k++) {
-      t.dataCtl.add(PaddlePacket.encode([
-        for (var i = 0; i < 5; i++)
-          PaddleSample(k * 5 + i, (k * 5 + i) * 10000,
-              Int16List.fromList(List.generate(12, (c) => (1000 * math.sin((k * 5 + i) / 10 + c)).round())), 0x0F),
-      ]));
+      t.dataCtl.add(
+        PaddlePacket.encode([
+          for (var i = 0; i < 5; i++)
+            PaddleSample(
+              k * 5 + i,
+              (k * 5 + i) * 10000,
+              Int16List.fromList(List.generate(12, (c) => (1000 * math.sin((k * 5 + i) / 10 + c)).round())),
+              0x0F,
+            ),
+        ]),
+      );
     }
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('霍尔'), findsWidgets);
@@ -94,11 +100,17 @@ void main() {
     expect(find.byTooltip('回到竖屏'), findsOneWidget);
     // More data while landscape (dense: many samples per pixel).
     for (var k = 20; k < 400; k++) {
-      t.dataCtl.add(PaddlePacket.encode([
-        for (var i = 0; i < 5; i++)
-          PaddleSample(k * 5 + i, (k * 5 + i) * 2000,
-              Int16List.fromList(List.generate(12, (c) => (1000 * math.sin((k * 5 + i) / 10 + c)).round())), 0x0F),
-      ]));
+      t.dataCtl.add(
+        PaddlePacket.encode([
+          for (var i = 0; i < 5; i++)
+            PaddleSample(
+              k * 5 + i,
+              (k * 5 + i) * 2000,
+              Int16List.fromList(List.generate(12, (c) => (1000 * math.sin((k * 5 + i) / 10 + c)).round())),
+              0x0F,
+            ),
+        ]),
+      );
     }
     await tester.pump(const Duration(milliseconds: 100));
     expect(tester.takeException(), isNull);
@@ -125,9 +137,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
     }
     expect(s.calibration, isNotNull, reason: s.log.join('|'));
-    t.dataCtl.add(PaddlePacket.encode([
-      PaddleSample(0, 0, Int16List.fromList([2184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 0x8F, 17582),
-    ], withTemp: true));
+    t.dataCtl.add(
+      PaddlePacket.encode([
+        PaddleSample(0, 0, Int16List.fromList([2184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 0x8F, 17582),
+      ], withTemp: true),
+    );
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.textContaining('校准输出 bendA'), findsOneWidget);
 
@@ -146,6 +160,30 @@ void main() {
     expect(t.sent, contains('cal zero'));
     expect(find.text('零点已更新并保存'), findsOneWidget);
     expect(s.calibration!.b0[0], 111);
+    expect(find.textContaining('电池 3.92 V'), findsOneWidget);
+    final paramsList = find.descendant(of: find.byType(ParamsTab), matching: find.byType(Scrollable)).first;
+    expect(find.textContaining('LSM6DSO32'), findsWidgets);
+    await tester.scrollUntilVisible(find.text('±32 g'), 300, scrollable: paramsList);
+    expect(find.text('±32 g'), findsOneWidget);
+
+    // RGB: red at the default (very dim) level, then brighter, then off.
+    await tester.scrollUntilVisible(find.text('RGB 灯'), 300, scrollable: paramsList);
+    await tester.tap(find.descendant(of: find.byType(RgbControl), matching: find.text('红')));
+    for (var k = 0; k < 5; k++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(t.sent.last == 'status' ? t.sent[t.sent.length - 2] : t.sent.last, 'rgb 3 0 0');
+    await tester.tap(find.descendant(of: find.byType(RgbControl), matching: find.text('中')));
+    for (var k = 0; k < 5; k++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(t.sent, contains('rgb 40 0 0'));
+    await tester.tap(find.descendant(of: find.byType(RgbControl), matching: find.text('关')));
+    for (var k = 0; k < 5; k++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(t.sent, contains('rgb off'));
+    expect(s.rgb!.isOff, isTrue);
 
     await tester.pumpWidget(const SizedBox());
     s.dispose();
@@ -170,18 +208,23 @@ final class NodeTransport implements PaddleTransport {
     final cmd = String.fromCharCodes(bytes).trim();
     sent.add(cmd);
     final reply = switch (cmd) {
-      'status' => 'cfg rate 100 Hz, spi 1000 kHz, timing precise, acq on, stream on, tx 0 dBm\r\n'
-          'pwr hall on, imu on, mag on, nor on (last apply ok), usb yes\r\n'
-          'rng hall avg 32x range 150 mT, acc 16 g, gyro 2000 dps, odr 208 Hz, fw paddle_node 0.4.0\r\n'
-          'hal2 axes xyz, os 1x, os_eff 1x, tc off, xtemp on\r\n'
-          'node PADDLE-NODE-1A2B, boots 12, saved no, health ok (imu ok, hall ok), checks 3, bad 0, reinit 0, temp 24.3 C\r\n'
-          'cal id 20261204, outputs bendA, unit kg, tref 23.50 C\r\n'
-          'stats frames 0, late 0\r\n',
-      'cal show' => 'active: valid, id 20261204, unit kg\r\n'
-          '  m 0 bendA: 0.001 0 0\r\n  m 1 -: 0 0 0\r\n  m 2 -: 0 0 0\r\n'
-          '  b0 ${b0x.toStringAsFixed(2)} 0.00 0.00 uT, tc 0 0 0 uT/C, tref 23.50 C\r\n',
-      'cal zero' => 'zeroing: keep the paddle still for 2 s\r\n'
-          'cal zero saved: b0 111.00 0.00 0.00 uT, tref 24.30 C (200 samples)\r\n',
+      'status' =>
+        'cfg rate 100 Hz, spi 1000 kHz, timing precise, acq on, stream on, tx 0 dBm\r\n'
+            'pwr hall on, imu on, mag on, nor on (last apply ok), usb yes\r\n'
+            'rng hall avg 32x range 150 mT, acc 16 g, gyro 2000 dps, odr 208 Hz, fw paddle_node 0.4.0\r\n'
+            'hal2 axes xyz, os 1x, os_eff 1x, tc off, xtemp on\r\n'
+            'node PADDLE-NODE-1A2B, boots 12, saved no, health ok (imu ok, hall ok), checks 3, bad 0, reinit 0, temp 24.3 C, imu lsm6dso32 (detected)\r\n'
+            'bat 3.921 V ~70 %, charging no, usb yes, ntc cell 24.1 C, ntc mag not fitted\r\n'
+            'link off, adv on\r\n'
+            'cal id 20261204, outputs bendA, unit kg, tref 23.50 C\r\n'
+            'stats frames 0, late 0\r\n',
+      'cal show' =>
+        'active: valid, id 20261204, unit kg\r\n'
+            '  m 0 bendA: 0.001 0 0\r\n  m 1 -: 0 0 0\r\n  m 2 -: 0 0 0\r\n'
+            '  b0 ${b0x.toStringAsFixed(2)} 0.00 0.00 uT, tc 0 0 0 uT/C, tref 23.50 C\r\n',
+      'cal zero' =>
+        'zeroing: keep the paddle still for 2 s\r\n'
+            'cal zero saved: b0 111.00 0.00 0.00 uT, tref 24.30 C (200 samples)\r\n',
       _ => 'ok\r\n',
     };
     if (cmd == 'cal zero') b0x = 111;

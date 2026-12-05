@@ -47,6 +47,12 @@ final class NodeStatus {
   /// Hall chip temperature, null when the chip gave none.
   final double? tempC;
 
+  /// paddle_node 0.4.2+: IMU part (`lsm6dso` / `lsm6dso32`) and how it was
+  /// chosen (detected / saved / set / assumed); null on older firmware.
+  final String? imuPart, imuPartHow;
+
+  bool get isDso32 => imuPart == 'lsm6dso32';
+
   const NodeStatus({
     required this.name,
     required this.boots,
@@ -58,11 +64,13 @@ final class NodeStatus {
     required this.bad,
     required this.reinits,
     this.tempC,
+    this.imuPart,
+    this.imuPartHow,
   });
 
   static final _re = RegExp(
     r'^node (\S+), boots (\d+), saved (\w+), health (\w+) \(imu (\w+), hall (\w+)\), '
-    r'checks (\d+), bad (\d+), reinit (\d+), temp (-?[\d.]+|-) C',
+    r'checks (\d+), bad (\d+), reinit (\d+), temp (-?[\d.]+|-) C(?:, imu (\w+) \((\w+)\))?',
   );
 
   /// The node line among [lines], or null (paddle_bench has none).
@@ -81,6 +89,8 @@ final class NodeStatus {
         bad: int.parse(m[8]!),
         reinits: int.parse(m[9]!),
         tempC: double.tryParse(m[10]!),
+        imuPart: m[11],
+        imuPartHow: m[12],
       );
     }
     return null;
@@ -268,4 +278,107 @@ final class PaddleCalibration {
       tref: (j['tref'] as num?)?.toDouble() ?? 25,
     );
   }
+}
+
+/// The `bat ...` line of `status` (paddle_node 0.4.1+), e.g.
+/// `bat 3.921 V ~70 %, charging no, usb yes, ntc cell 24.1 C, ntc mag not fitted`
+/// or `bat none (charger output 4.10-4.20 V), charging no, usb yes, ...`.
+final class PowerStatus {
+  /// Battery voltage and rough charge; null with no battery or not read yet.
+  final double? volts;
+  final int? percent;
+  final bool noBattery, charging, usb;
+
+  /// Carrier thermistors by name (`cell`, `mag`): °C, or null with [ntcNotes]
+  /// saying why (`not fitted`, `open` …).
+  final Map<String, double?> ntcC;
+  final Map<String, String> ntcNotes;
+
+  /// The line as the board printed it.
+  final String line;
+
+  const PowerStatus({
+    required this.line,
+    this.volts,
+    this.percent,
+    this.noBattery = false,
+    this.charging = false,
+    this.usb = false,
+    this.ntcC = const {},
+    this.ntcNotes = const {},
+  });
+
+  static final _v = RegExp(r'^bat (\d+\.\d+) V ~(-?\d+) %');
+  static final _ntc = RegExp(r'ntc (\w+) ([^,]+)');
+
+  static PowerStatus? parse(Iterable<String> lines) {
+    for (final raw in lines) {
+      final l = raw.trim();
+      if (!l.startsWith('bat ') || l.startsWith('bat trim') || l.startsWith('bat detail')) continue;
+      final v = _v.firstMatch(l);
+      final ntcC = <String, double?>{};
+      final notes = <String, String>{};
+      for (final m in _ntc.allMatches(l)) {
+        final val = m[2]!.trim();
+        final c = RegExp(r'^(-?[\d.]+) C$').firstMatch(val);
+        ntcC[m[1]!] = c == null ? null : double.parse(c[1]!);
+        if (c == null) notes[m[1]!] = val;
+      }
+      return PowerStatus(
+        line: l,
+        volts: v == null ? null : double.parse(v[1]!),
+        percent: v == null ? null : int.parse(v[2]!),
+        noBattery: l.startsWith('bat none'),
+        charging: l.contains('charging yes'),
+        usb: l.contains('usb yes'),
+        ntcC: ntcC,
+        ntcNotes: notes,
+      );
+    }
+    return null;
+  }
+}
+
+/// The `link ...` line of `status` (paddle_node 0.5+): the board-to-board
+/// radio link. [role] is `off`, `node` or `hub`; the rest is kept as text.
+final class LinkStatus {
+  final String role;
+  final String line;
+
+  /// Node: locked onto a hub's beacons.
+  final bool locked;
+  const LinkStatus({required this.role, required this.line, this.locked = false});
+
+  static LinkStatus? parse(Iterable<String> lines) {
+    for (final raw in lines) {
+      final m = RegExp(r'^link (off|node|hub)\b').firstMatch(raw.trim());
+      if (m == null) continue;
+      final l = raw.trim();
+      return LinkStatus(role: m[1]!, line: l, locked: m[1] == 'node' && l.contains(', locked,'));
+    }
+    return null;
+  }
+}
+
+/// A colour for the RGB LED chain (`rgb r g b`), 0..255 per channel.
+final class RgbColor {
+  final int r, g, b;
+  const RgbColor(this.r, this.g, this.b);
+
+  /// [base] scaled so its brightest channel is [level] (0..255).
+  static RgbColor scaled(RgbColor base, int level) {
+    final m = [base.r, base.g, base.b].reduce((a, b) => a > b ? a : b);
+    if (m == 0 || level <= 0) return const RgbColor(0, 0, 0);
+    int c(int v) => v == 0 ? 0 : (v * level / m).round().clamp(1, 255);
+    return RgbColor(c(base.r), c(base.g), c(base.b));
+  }
+
+  bool get isOff => r == 0 && g == 0 && b == 0;
+
+  @override
+  bool operator ==(Object other) => other is RgbColor && other.r == r && other.g == g && other.b == b;
+  @override
+  int get hashCode => Object.hash(r, g, b);
+  @override
+  String toString() => '$r $g $b';
 }

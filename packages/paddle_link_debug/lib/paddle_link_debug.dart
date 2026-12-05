@@ -6,8 +6,19 @@
 /// already holds.
 library;
 
-export 'src/chart.dart' show SeriesSource, LiveSource, RecordingSource, SmoothedSource, ChartGroup, YScale, SeriesPainter, AxisLegend, axisColors;
-export 'src/device_page.dart' show PaddleDevicePage, LiveTab, LiveViewSettings, ParamsTab, ConsoleTab, setLandscape;
+export 'src/chart.dart'
+    show
+        SeriesSource,
+        LiveSource,
+        RecordingSource,
+        SmoothedSource,
+        ChartGroup,
+        YScale,
+        SeriesPainter,
+        AxisLegend,
+        axisColors;
+export 'src/device_page.dart'
+    show PaddleDevicePage, RgbControl, LiveTab, LiveViewSettings, ParamsTab, ConsoleTab, setLandscape;
 export 'src/recordings_page.dart' show PaddleRecordingsPage, PaddleViewerPage;
 export 'src/scan_page.dart' show PaddleScanPage;
 export 'src/store.dart' show RecordingStore, SavedRecording;

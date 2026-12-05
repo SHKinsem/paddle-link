@@ -31,6 +31,16 @@ final class PaddleSession extends ChangeNotifier {
   /// paddle_node only: health, boot count, settings saved ([NodeStatus]).
   NodeStatus? node;
 
+  /// paddle_node 0.4.1+: battery, charger and carrier thermistors.
+  PowerStatus? power;
+
+  /// paddle_node 0.5+: board-to-board radio link role and state.
+  LinkStatus? link;
+
+  /// What the RGB LED chain was last set to from this session (the board
+  /// does not report it); null = not touched yet.
+  RgbColor? rgb;
+
   /// paddle_node only: the active calibration as named in `status`.
   CalSummary? calSummary;
 
@@ -181,12 +191,14 @@ final class PaddleSession extends ChangeNotifier {
   /// While recording only these leave the data unchanged.
   static bool _safeWhileRecording(String cmd) {
     final verb = cmd.trim().split(RegExp(r'\s+')).first;
-    return const {'help', 'status', 'led'}.contains(verb);
+    return const {'help', 'status', 'led', 'rgb', 'bat'}.contains(verb);
   }
 
   void _applyStatus(List<String> lines) {
     _applyConfig(PaddleConfig.parseStatus(lines));
     node = NodeStatus.parse(lines);
+    power = PowerStatus.parse(lines);
+    link = LinkStatus.parse(lines);
     final cs = CalSummary.parse(lines);
     if (cs == null || !cs.valid) {
       calibration = null;
@@ -292,6 +304,20 @@ final class PaddleSession extends ChangeNotifier {
     await Future<void>.delayed(const Duration(milliseconds: 200));
     calibration = c != null && c.valid ? c : null;
   });
+
+  /// RGB LED chain on D5 (paddle_node 0.4.1+): every LED to [c] (all off for
+  /// 0 0 0). [count] limits it to the first LEDs (1..8).
+  Future<bool> setRgb(RgbColor c, {int? count}) async {
+    final ok = await command(c.isOff ? 'rgb off' : 'rgb ${c.r} ${c.g} ${c.b}${count == null ? '' : ' $count'}');
+    if (ok) {
+      rgb = c;
+      notifyListeners();
+    }
+    return ok;
+  }
+
+  /// Whether the board has the RGB chain command (paddle_node 0.4.1+).
+  bool get hasRgb => power != null;
 
   /// Deletes the board's calibration.
   Future<bool> clearCalibration() => command('cal clear');

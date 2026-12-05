@@ -92,7 +92,8 @@ class _PaddleScanPageState extends State<PaddleScanPage> {
           TextButton.icon(
             icon: const Icon(Icons.folder_open),
             label: const Text('已保存'),
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PaddleRecordingsPage())),
+            onPressed: () =>
+                Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PaddleRecordingsPage())),
           ),
         ],
       ),

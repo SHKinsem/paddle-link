@@ -8,6 +8,7 @@ final class PaddleConfig {
   static const hallTempcos = ['off', 'ndfeb', 'smco', 'ferrite'];
   static const hallRanges = [75, 150, 300]; // TMAG5170A2, mT
   static const accRanges = [2, 4, 8, 16]; // g
+  static const accRangesDso32 = [4, 8, 16, 32]; // g, LSM6DSO32
   static const gyroRanges = [125, 250, 500, 1000, 2000]; // dps
   static const imuOdrs = [104, 208, 416, 833, 1666]; // Hz
   static const spiKhzChoices = [125, 250, 500, 1000, 2000, 4000, 8000];
@@ -231,8 +232,8 @@ final class Scales {
   final int hallRangeMt, accFsG, gyroFsDps;
   const Scales({this.hallRangeMt = 150, this.accFsG = 16, this.gyroFsDps = 2000});
 
-  /// LSM6DSO datasheet sensitivities.
-  static const _accMgPerLsb = {2: 0.061, 4: 0.122, 8: 0.244, 16: 0.488};
+  /// LSM6DSO / LSM6DSO32 datasheet sensitivities (the same per range).
+  static const _accMgPerLsb = {2: 0.061, 4: 0.122, 8: 0.244, 16: 0.488, 32: 0.976};
   static const _gyroMdpsPerLsb = {125: 4.375, 250: 8.75, 500: 17.5, 1000: 35.0, 2000: 70.0};
 
   /// mT per count (TMAG5170: B = code * range / 32768).

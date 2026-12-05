@@ -47,7 +47,8 @@ class _PaddleDevicePageState extends State<PaddleDevicePage> with SingleTickerPr
             content: const Text('录制已保存到手机'),
             action: SnackBarAction(
               label: '查看',
-              onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PaddleRecordingsPage())),
+              onPressed: () =>
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PaddleRecordingsPage())),
             ),
           ),
         );
@@ -626,7 +627,15 @@ class ParamsTab extends StatelessWidget {
           s.setHallRange,
           enabled: c.hasRanges,
         ),
-        choice('加速度量程', null, PaddleConfig.accRanges, c.accFsG, (v) => '±$v g', s.setAccFs, enabled: c.hasRanges),
+        choice(
+          '加速度量程',
+          s.node?.isDso32 == true ? 'LSM6DSO32' : null,
+          s.node?.isDso32 == true ? PaddleConfig.accRangesDso32 : PaddleConfig.accRanges,
+          c.accFsG,
+          (v) => '±$v g',
+          s.setAccFs,
+          enabled: c.hasRanges,
+        ),
         choice(
           '角速度量程',
           null,
@@ -656,8 +665,9 @@ class ParamsTab extends StatelessWidget {
         ),
         choice('发射功率', null, const [-20, -8, -4, 0, 4, 8], c.txDbm, (v) => '$v dBm', s.setTx),
         header('其他'),
+        if (s.hasRgb) RgbControl(session: s),
         ListTile(
-          title: const Text('板载灯'),
+          title: const Text('XIAO 板载指示灯'),
           subtitle: Wrap(
             spacing: 6,
             children: [
@@ -751,12 +761,7 @@ class _ConsoleTabState extends State<ConsoleTab> {
 
 /// Node health, saved settings and calibration (paddle_node 0.4+).
 abstract final class NodeSection {
-  static List<Widget> build(
-    BuildContext context,
-    PaddleSession s,
-    Widget Function(String) header,
-    bool locked,
-  ) {
+  static List<Widget> build(BuildContext context, PaddleSession s, Widget Function(String) header, bool locked) {
     final n = s.node;
     final cs = s.calSummary;
     final cal = s.calibration;
@@ -768,10 +773,7 @@ abstract final class NodeSection {
         ListTile(
           dense: true,
           leading: Icon(n.healthOk ? Icons.check_circle_outline : Icons.error_outline),
-          title: Text(
-            '自检${ok(n.healthOk)}：IMU ${ok(n.imuOk)}，霍尔 ${ok(n.hallOk)}',
-            style: n.healthOk ? null : err,
-          ),
+          title: Text('自检${ok(n.healthOk)}：IMU ${ok(n.imuOk)}，霍尔 ${ok(n.hallOk)}', style: n.healthOk ? null : err),
           subtitle: Text(
             '${n.name}，第 ${n.boots} 次开机，自检 ${n.checks} 次 / 异常 ${n.bad} 次 / 重新初始化 ${n.reinits} 次'
             '${n.tempC == null ? '' : '，霍尔芯片 ${n.tempC!.toStringAsFixed(1)} °C'}',
@@ -798,6 +800,51 @@ abstract final class NodeSection {
             ],
           ),
         ),
+      if (s.power != null)
+        ListTile(
+          dense: true,
+          leading: Icon(s.power!.charging ? Icons.battery_charging_full : Icons.battery_std),
+          title: Text(
+            s.power!.noBattery
+                ? '没有电池（USB 供电）'
+                : s.power!.volts == null
+                ? '电池还没读到'
+                : '电池 ${s.power!.volts!.toStringAsFixed(2)} V，约 ${s.power!.percent}%${s.power!.charging ? '，充电中' : ''}',
+          ),
+          subtitle: Text(
+            [
+              for (final e in s.power!.ntcC.entries)
+                '${e.key == 'cell'
+                        ? '电池'
+                        : e.key == 'mag'
+                        ? '磁铁侧'
+                        : e.key} 温度 '
+                    '${e.value == null ? (s.power!.ntcNotes[e.key] == 'not fitted' ? '未焊' : s.power!.ntcNotes[e.key]) : '${e.value!.toStringAsFixed(1)} °C'}',
+            ].join('，'),
+          ),
+        ),
+      if (n?.imuPart != null)
+        ListTile(
+          dense: true,
+          title: Text(
+            'IMU 型号 ${n!.imuPart == 'lsm6dso32' ? 'LSM6DSO32' : 'LSM6DSO'}（${switch (n.imuPartHow) {
+              'detected' => '自动识别',
+              'saved' => '已保存的设置',
+              'set' => '手动设置',
+              _ => '默认假设',
+            }}）',
+          ),
+        ),
+      if (s.link != null)
+        ListTile(
+          dense: true,
+          title: Text(switch (s.link!.role) {
+            'hub' => '板间无线：本板是主站（hub）',
+            'node' => '板间无线：本板是从站（node），${s.link!.locked ? '已同步' : '正在找主站'}',
+            _ => '板间无线：关',
+          }),
+          subtitle: s.link!.role == 'off' ? null : Text(s.link!.line),
+        ),
       if (cs != null && !cs.valid)
         const ListTile(
           dense: true,
@@ -809,17 +856,15 @@ abstract final class NodeSection {
         ListTile(
           dense: true,
           leading: const Icon(Icons.tune),
-          title: Text(
-            '校准 ${cs.id}：输出 ${cs.outputs.join(' / ')}${cs.unit.isEmpty ? '' : '（${cs.unit}）'}',
-          ),
+          title: Text('校准 ${cs.id}：输出 ${cs.outputs.join(' / ')}${cs.unit.isEmpty ? '' : '（${cs.unit}）'}'),
           subtitle: Text(
             cal == null
                 ? '参考温度 ${cs.tref.toStringAsFixed(2)} °C（系数还没读到）'
                 : '零点 B0 ${cal.b0.map((v) => v.toStringAsFixed(1)).join(' / ')} µT，'
                       '参考温度 ${cal.tref.toStringAsFixed(2)} °C\n'
                       '${[for (final i in cal.usedRows) '${cal.names[i].isEmpty ? 'out${i + 1}' : cal.names[i]} = '
-                          '${cal.m[3 * i].toStringAsPrecision(4)}·Bx + ${cal.m[3 * i + 1].toStringAsPrecision(4)}·By + '
-                          '${cal.m[3 * i + 2].toStringAsPrecision(4)}·Bz'].join('\n')}',
+                            '${cal.m[3 * i].toStringAsPrecision(4)}·Bx + ${cal.m[3 * i + 1].toStringAsPrecision(4)}·By + '
+                            '${cal.m[3 * i + 2].toStringAsPrecision(4)}·Bz'].join('\n')}',
           ),
           isThreeLine: cal != null,
         ),
@@ -835,18 +880,14 @@ abstract final class NodeSection {
                 onPressed: locked || s.config.hallAxes != 'xyz' || !s.config.hallOn
                     ? null
                     : () async {
-                        if (!await _confirm(
-                          context,
-                          '现场取零点',
-                          '桨不受力、保持静止 2 秒。板子取这 2 秒的平均磁场作为新零点，并记下当前芯片温度，然后保存。',
-                        )) {
+                        if (!await _confirm(context, '现场取零点', '桨不受力、保持静止 2 秒。板子取这 2 秒的平均磁场作为新零点，并记下当前芯片温度，然后保存。')) {
                           return;
                         }
                         final done = await s.calZero();
                         if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(done ? '零点已更新并保存' : '取零点失败：${s.lastError ?? ''}')),
-                          );
+                          ScaffoldMessenger.of(
+                            context,
+                          ).showSnackBar(SnackBar(content: Text(done ? '零点已更新并保存' : '取零点失败：${s.lastError ?? ''}')));
                         }
                       },
               ),
@@ -872,4 +913,103 @@ abstract final class NodeSection {
         ),
       ) ??
       false;
+}
+
+// ---------------------------------------------------------------- RGB chain
+
+/// Colour and brightness for the RGB LED chain (paddle_node `rgb`). Starts
+/// very dim on purpose: these LEDs sit next to the Hall sensor.
+class RgbControl extends StatefulWidget {
+  final PaddleSession session;
+  const RgbControl({super.key, required this.session});
+
+  /// Brightness steps: label and the brightest channel's value (0..255).
+  static const levels = [('很暗', 3), ('暗', 10), ('中', 40), ('亮', 120), ('最亮', 255)];
+  static const colors = [
+    ('红', RgbColor(255, 0, 0)),
+    ('绿', RgbColor(0, 255, 0)),
+    ('蓝', RgbColor(0, 0, 255)),
+    ('白', RgbColor(255, 255, 255)),
+    ('黄', RgbColor(255, 160, 0)),
+    ('青', RgbColor(0, 255, 255)),
+    ('紫', RgbColor(255, 0, 255)),
+  ];
+
+  @override
+  State<RgbControl> createState() => _RgbControlState();
+}
+
+class _RgbControlState extends State<RgbControl> {
+  int _level = RgbControl.levels.first.$2;
+  RgbColor? _base; // null = off
+
+  PaddleSession get s => widget.session;
+
+  Future<void> _apply(RgbColor? base, int level) async {
+    setState(() {
+      _base = base;
+      _level = level;
+    });
+    await s.setRgb(base == null ? const RgbColor(0, 0, 0) : RgbColor.scaled(base, level));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = s.busy || !s.connected;
+    final on = _base != null && s.rgb != null && !s.rgb!.isOff;
+    final shown = _base == null ? null : RgbColor.scaled(_base!, _level);
+    return ListTile(
+      title: Row(
+        children: [
+          const Text('RGB 灯'),
+          const SizedBox(width: 8),
+          if (on && shown != null)
+            Container(
+              width: 14,
+              height: 14,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Color.fromARGB(255, _base!.r, _base!.g, _base!.b),
+                border: Border.all(color: Theme.of(context).dividerColor),
+              ),
+            ),
+          if (on && shown != null) Text('  rgb $shown', style: Theme.of(context).textTheme.bodySmall),
+        ],
+      ),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              ChoiceChip(label: const Text('关'), selected: !on, onSelected: busy ? null : (_) => _apply(null, _level)),
+              for (final (name, c) in RgbControl.colors)
+                ChoiceChip(
+                  avatar: CircleAvatar(backgroundColor: Color.fromARGB(255, c.r, c.g, c.b), radius: 6),
+                  label: Text(name),
+                  selected: on && _base == c,
+                  onSelected: busy ? null : (_) => _apply(c, _level),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text('亮度（默认很暗，灯就在霍尔芯片旁边）', style: Theme.of(context).textTheme.bodySmall),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final (name, v) in RgbControl.levels)
+                ChoiceChip(
+                  label: Text(name),
+                  selected: _level == v,
+                  onSelected: busy ? null : (_) => _base == null ? setState(() => _level = v) : _apply(_base, v),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
