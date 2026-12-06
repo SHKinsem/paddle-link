@@ -616,7 +616,7 @@ class ParamsTab extends StatelessWidget {
               leading: Icon(r.info == null || r.info!.healthOk ? Icons.sensors : Icons.error_outline),
               title: Text('${r.slot}号  ${r.name}'),
               subtitle: Text(
-                '收到 ${r.rxRate.toStringAsFixed(0)}/s（设定 ${r.rateHz} Hz），手机端丢 ${r.gaps.missing}'
+                '收到 ${r.rxRate.toStringAsFixed(0)}/s（设定 ${r.rateHz} Hz），${kIsWeb ? '电脑' : '手机'}端丢 ${r.gaps.missing}'
                 '${r.info == null ? '' : '，链路丢 ${r.info!.lost}，信号 ${r.info!.rssi ?? '-'} dBm'}'
                 '${r.info?.batMv == null ? '' : '\n电池 ${(r.info!.batMv! / 1000).toStringAsFixed(2)} V'}'
                 '${r.info?.charging == true ? '（充电中）' : ''}'
@@ -1119,8 +1119,8 @@ class _DecodeBenchTileState extends State<DecodeBenchTile> {
 
   @override
   Widget build(BuildContext context) => ListTile(
-    title: const Text('手机解码速度测试'),
-    subtitle: Text(_result ?? '测中枢压缩数据在这台手机上的解码速度（22 块板 × 100 Hz）'),
+    title: Text(kIsWeb ? '浏览器解码速度测试' : '手机解码速度测试'),
+    subtitle: Text(_result ?? '测中枢压缩数据在这台${kIsWeb ? '电脑的浏览器' : '手机'}上的解码速度（22 块板 × 100 Hz）'),
     trailing: _running
         ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
         : const Icon(Icons.speed),
