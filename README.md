@@ -46,6 +46,17 @@ await session.disconnect();
 session.dispose();
 ```
 
+连的是中枢（paddle_node 0.5+ 设成 `role hub`）时，还能拿到它转发的其他板子：
+
+```dart
+session.remoteReadings.listen((r) => r.slot / r.name / r.reading);  // 每块板每个样本，物理单位
+session.remotes;   // slot -> RemoteNode：名字、频率、量程、电池、信号、丢包、最近的样本
+```
+
+中枢→手机的数据（特征 `6e5a0005`）0.6.2 起是差分 + 位打包压缩（`PackCodec`，每条通知一块板最多
+16 个样本，单条独立可解），0.5.x 的不压缩格式也照收。固件测试向量逐值一致，编码结果逐字节一致。
+解码速度：22 块板 × 100 Hz，云端约 100 ns/样本（一个核的 0.02%）；手机上可在“参数 → 手机解码速度测试”实测。
+
 调试模式：`Navigator.push(MaterialPageRoute(builder: (_) => const PaddleScanPage()))`，
 或者对已有的 session 打开 `PaddleDevicePage(session: s)`，也可以只嵌 `LiveTab` / `ParamsTab` / `ConsoleTab`。
 

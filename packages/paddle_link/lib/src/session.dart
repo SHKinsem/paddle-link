@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'util.dart';
 import 'config.dart';
 import 'console.dart';
+import 'hub.dart';
 import 'live.dart';
 import 'node.dart';
 import 'protocol.dart';
@@ -37,6 +38,13 @@ final class PaddleSession extends ChangeNotifier {
   /// paddle_node 0.5+: board-to-board radio link role and state.
   LinkStatus? link;
 
+  /// Boards heard through this hub (paddle_node `role hub`), by slot. Filled
+  /// from the forwarded stream; names, rates and ranges come from polling
+  /// `remote` every [remotePeriod].
+  final Map<int, RemoteNode> remotes = {};
+  int remoteBadPackets = 0;
+  final Duration remotePeriod;
+
   /// What the RGB LED chain was last set to from this session (the board
   /// does not report it); null = not touched yet.
   RgbColor? rgb;
@@ -68,6 +76,15 @@ final class PaddleSession extends ChangeNotifier {
 
   final _samples = StreamController<PaddleSample>.broadcast();
   final _readings = StreamController<PaddleReading>.broadcast();
+  final _remoteReadings = StreamController<RemoteReading>.broadcast();
+  StreamSubscription<Uint8List>? _remoteSub;
+
+  /// Every sample forwarded by a hub, in physical units (no calibration:
+  /// the hub does not pass the nodes' calibrations on).
+  Stream<RemoteReading> get remoteReadings => _remoteReadings.stream;
+
+  /// Whether the board is a hub (its `link` line says so).
+  bool get isHub => link?.role == 'hub';
   final BoardClock _clock = BoardClock();
 
   /// Every decoded sample, raw counts, in arrival order.
@@ -91,10 +108,18 @@ final class PaddleSession extends ChangeNotifier {
   final Stopwatch _rxClock = Stopwatch()..start();
   bool _dirty = false;
 
-  PaddleSession(this.transport, {required this.deviceName, this.statsPeriod = const Duration(seconds: 1)})
-    : console = PaddleConsole(transport) {
+  PaddleSession(
+    this.transport, {
+    required this.deviceName,
+    this.statsPeriod = const Duration(seconds: 1),
+    this.remotePeriod = const Duration(seconds: 2),
+  }) : console = PaddleConsole(transport) {
     _dataSub = transport.data.listen(_onData);
-    _lineSub = console.lines.listen((l) => _log('← $l'));
+    final t = transport;
+    if (t is PaddleHubTransport) _remoteSub = t.remote.listen(_onRemote);
+    _lineSub = console.lines.listen((l) {
+      if (!_quiet) _log('← $l');
+    });
     transport.disconnected.then((_) {
       connected = false;
       _stopRecordingQuietly();
@@ -110,6 +135,7 @@ final class PaddleSession extends ChangeNotifier {
     // recordings carry what temperature compensation needs.
     if (connected && config.hasTempco && !config.xtemp) await command('xtemp on');
     if (connected && calSummary != null) await refreshCalibration();
+    if (connected && isHub) await refreshRemotes();
     await _pollStats();
   }
 
@@ -144,10 +170,66 @@ final class PaddleSession extends ChangeNotifier {
     _dirty = true;
   }
 
+  void _onRemote(Uint8List p) {
+    final List<RemoteSample> list;
+    try {
+      list = HubPacket.decode(p);
+    } on PaddleFormatException {
+      remoteBadPackets++;
+      return;
+    }
+    final want = _remoteReadings.hasListener;
+    for (final x in list) {
+      final node = remotes.putIfAbsent(x.slot, () => RemoteNode(x.slot));
+      final tUs = node.add(x);
+      if (want) {
+        final ps = PaddleSample(x.seq, tUs & 0xFFFFFFFF, x.raw, x.flags);
+        _remoteReadings.add(RemoteReading(x.slot, node.info?.name, PaddleReading.of(ps, tUs, node.scales, null)));
+      }
+    }
+    _dirty = true;
+  }
+
+  bool _quiet = false;
+  bool _polling = false;
+
+  /// Reads the hub's list of boards (`remote`): names, rates, ranges, battery,
+  /// signal and loss per board.
+  Future<void> refreshRemotes() async {
+    if (!connected || _polling) return;
+    _polling = true;
+    try {
+      _quiet = true;
+      final lines = await console.ask(
+        'remote',
+        until: (l) => l.startsWith('remote:'),
+        timeout: const Duration(seconds: 3),
+      );
+      for (final l in lines) {
+        final i = RemoteNodeInfo.parse(l);
+        if (i == null) continue;
+        remotes.putIfAbsent(i.slot, () => RemoteNode(i.slot)).info = i;
+      }
+      _dirty = true;
+    } catch (_) {
+      /* a missed poll is harmless */
+    } finally {
+      _quiet = false;
+      _polling = false;
+    }
+  }
+
   int _ticks = 0;
   void _onTick() {
     _ticks++;
+    if (connected && isHub && _ticks % (remotePeriod.inMilliseconds ~/ 100).clamp(1, 100000) == 0) {
+      unawaited(refreshRemotes());
+    }
     if (_rxClock.elapsedMilliseconds >= 1000) {
+      final secs = _rxClock.elapsedMilliseconds / 1000;
+      for (final r in remotes.values) {
+        r.tickRate(secs);
+      }
       rxRate = _rxInWindow * 1000 / _rxClock.elapsedMilliseconds;
       _rxInWindow = 0;
       _rxClock.reset();
@@ -191,7 +273,7 @@ final class PaddleSession extends ChangeNotifier {
   /// While recording only these leave the data unchanged.
   static bool _safeWhileRecording(String cmd) {
     final verb = cmd.trim().split(RegExp(r'\s+')).first;
-    return const {'help', 'status', 'led', 'rgb', 'bat'}.contains(verb);
+    return const {'help', 'status', 'led', 'rgb', 'bat', 'remote', 'link'}.contains(verb);
   }
 
   void _applyStatus(List<String> lines) {
@@ -425,6 +507,8 @@ final class PaddleSession extends ChangeNotifier {
     _stopRecordingQuietly();
     unawaited(_samples.close());
     unawaited(_readings.close());
+    unawaited(_remoteReadings.close());
+    _remoteSub?.cancel();
     unawaited(console.close());
     super.dispose();
   }

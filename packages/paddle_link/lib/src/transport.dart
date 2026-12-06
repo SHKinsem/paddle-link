@@ -28,3 +28,11 @@ abstract interface class PaddleTransport {
   Future<void> get disconnected;
   Future<void> close();
 }
+
+/// A transport that also carries what a hub board forwards from other boards
+/// (paddle_node 0.5+ `role hub`, characteristic 6e5a0005). Empty when the
+/// board has no such characteristic.
+abstract interface class PaddleHubTransport implements PaddleTransport {
+  /// Hub notifications (see HubPacket).
+  Stream<Uint8List> get remote;
+}

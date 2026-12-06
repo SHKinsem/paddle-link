@@ -5,6 +5,7 @@ library;
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:universal_ble/universal_ble.dart';
+import 'src/hub.dart';
 import 'src/node.dart';
 import 'src/session.dart';
 import 'src/transport.dart';
@@ -75,7 +76,7 @@ abstract final class PaddleLink {
   }
 }
 
-final class PaddleBleTransport implements PaddleTransport {
+final class PaddleBleTransport implements PaddleHubTransport {
   final String deviceId;
   final int mtu;
   final _gone = Completer<void>();
@@ -87,6 +88,11 @@ final class PaddleBleTransport implements PaddleTransport {
     deviceId,
     PaddleGatt.data,
   ).asBroadcastStream();
+  late final Stream<Uint8List> _remote = UniversalBle.characteristicValueStream(
+    deviceId,
+    PaddleGattHub.remote,
+  ).asBroadcastStream();
+  bool _hasRemote = false;
   StreamSubscription<bool>? _conn;
   PaddleBleTransport._(this.deviceId, this.mtu);
 
@@ -121,7 +127,13 @@ final class PaddleBleTransport implements PaddleTransport {
   static Future<PaddleBleTransport> connect(String deviceId, {Duration timeout = const Duration(seconds: 20)}) async {
     await UniversalBle.connect(deviceId, timeout: timeout);
     try {
-      final services = (await UniversalBle.discoverServices(deviceId)).map((s) => s.uuid.toLowerCase()).toSet();
+      final discovered = await UniversalBle.discoverServices(deviceId);
+      final services = discovered.map((s) => s.uuid.toLowerCase()).toSet();
+      final hasRemote = discovered.any(
+        (s) =>
+            s.uuid.toLowerCase() == PaddleGatt.service &&
+            s.characteristics.any((c) => c.uuid.toLowerCase() == PaddleGattHub.remote),
+      );
       if (!services.contains(PaddleGatt.service)) {
         throw PaddleWrongFirmwareException(hasConsole: services.contains(PaddleGatt.nusService));
       }
@@ -134,8 +146,17 @@ final class PaddleBleTransport implements PaddleTransport {
       final t = PaddleBleTransport._(deviceId, mtu);
       t._console.listen((_) {});
       t._data.listen((_) {});
+      t._hasRemote = hasRemote;
       await UniversalBle.subscribeNotifications(deviceId, PaddleGatt.nusService, PaddleGatt.nusTx);
       await UniversalBle.subscribeNotifications(deviceId, PaddleGatt.service, PaddleGatt.data);
+      if (hasRemote) {
+        t._remote.listen((_) {});
+        try {
+          await UniversalBle.subscribeNotifications(deviceId, PaddleGatt.service, PaddleGattHub.remote);
+        } catch (_) {
+          t._hasRemote = false; // the hub stream is optional
+        }
+      }
       t._conn = UniversalBle.connectionStream(deviceId).listen((up) {
         if (!up && !t._gone.isCompleted) t._gone.complete();
       });
@@ -151,6 +172,8 @@ final class PaddleBleTransport implements PaddleTransport {
   Stream<Uint8List> get console => _console;
   @override
   Stream<Uint8List> get data => _data;
+  @override
+  Stream<Uint8List> get remote => _hasRemote ? _remote : const Stream.empty();
   @override
   Future<void> get disconnected => _gone.future;
 

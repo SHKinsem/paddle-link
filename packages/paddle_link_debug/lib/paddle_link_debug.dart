@@ -18,7 +18,7 @@ export 'src/chart.dart'
         AxisLegend,
         axisColors;
 export 'src/device_page.dart'
-    show PaddleDevicePage, RgbControl, LiveTab, LiveViewSettings, ParamsTab, ConsoleTab, setLandscape;
+    show PaddleDevicePage, RgbControl, DecodeBenchTile, LiveTab, LiveViewSettings, ParamsTab, ConsoleTab, setLandscape;
 export 'src/recordings_page.dart' show PaddleRecordingsPage, PaddleViewerPage;
 export 'src/scan_page.dart' show PaddleScanPage;
 export 'src/store.dart' show RecordingStore, SavedRecording;

@@ -186,6 +186,10 @@ final class LiveViewSettings {
 
   /// Display low-pass for the Hall curves, approx. -3 dB in Hz (0 = raw).
   double smoothHz = 0;
+
+  /// Which board the curves show: null = the connected one, else a board
+  /// heard through it (hub), by slot.
+  int? remoteSlot;
 }
 
 class LiveTab extends StatefulWidget {
@@ -221,6 +225,12 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
   PaddleSession get s => widget.session;
   LiveViewSettings get v => widget.view;
 
+  /// The board shown: a node heard through the hub, or null for this board.
+  RemoteNode? get _rn => v.remoteSlot == null ? null : s.remotes[v.remoteSlot];
+  LiveBuffer get _buf => _rn?.live ?? s.live;
+  Scales get _scales => _rn?.scales ?? s.config.scales;
+  int get _rate => _rn?.rateHz ?? s.config.rateHz;
+
   @override
   bool get wantKeepAlive => true;
 
@@ -233,7 +243,7 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
   void _onTick(Duration now) {
     final dt = (now - _lastTick).inMicroseconds / 1e6;
     _lastTick = now;
-    final target = s.live.latestT - lag;
+    final target = _buf.latestT - lag;
     final d = _displayT;
     if (d == null || (target - d).abs() > 0.5 || dt > 0.2) {
       _displayT = target;
@@ -241,7 +251,7 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
       // Advance with the wall clock, then pull gently toward the data.
       var next = d + dt;
       next += (target - next) * 0.08;
-      final latest = s.live.latestT;
+      final latest = _buf.latestT;
       _displayT = latest < d ? target : next.clamp(d, latest);
     }
     _frame.value++;
@@ -255,12 +265,12 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
   }
 
   SmoothedSource _source() => SmoothedSource(
-    LiveSource(s.live, s.config.scales, s.hallZero),
-    Smoothing.boxcarLength(s.config.rateHz, v.smoothHz),
+    LiveSource(_buf, _scales, _rn == null ? s.hallZero : null),
+    Smoothing.boxcarLength(_rate, v.smoothHz),
   );
 
   String _latest(int c) {
-    final b = s.live;
+    final b = _buf;
     if (b.length == 0) return '--';
     final i = b.length - 1;
     if (!b.has(i, c >= 12 ? 3 : c)) return '关';
@@ -328,20 +338,36 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
     IconButton(
       tooltip: v.pausedAt == null ? '暂停画面（数据照收）' : '继续',
       icon: Icon(v.pausedAt == null ? Icons.pause : Icons.play_arrow),
-      onPressed: () => setState(() => v.pausedAt = v.pausedAt == null ? _displayT ?? s.live.latestT : null),
+      onPressed: () => setState(() => v.pausedAt = v.pausedAt == null ? _displayT ?? _buf.latestT : null),
     ),
-    IconButton(
-      tooltip: s.hallZero == null ? '霍尔去零点' : '恢复霍尔原值',
-      icon: Icon(s.hallZero == null ? Icons.exposure_zero : Icons.undo),
-      onPressed: () {
-        if (s.hallZero != null) {
-          s.clearHallZero();
-        } else if (!s.zeroHall()) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('还没有霍尔数据，无法去零点')));
-        }
-        v.yScales[ChartGroup.hall]?.reset();
-      },
-    ),
+    if (s.remotes.isNotEmpty)
+      DropdownButton<int?>(
+        value: s.remotes.containsKey(v.remoteSlot) ? v.remoteSlot : null,
+        items: [
+          const DropdownMenuItem(value: null, child: Text('本板')),
+          for (final r in (s.remotes.values.toList()..sort((a, b) => a.slot.compareTo(b.slot))))
+            DropdownMenuItem(value: r.slot, child: Text('${r.slot}号 ${r.name.replaceFirst('PADDLE-NODE-', '')}')),
+        ],
+        onChanged: (slot) => setState(() {
+          v.remoteSlot = slot;
+          v.pausedAt = null;
+          _displayT = null;
+          _resetScales();
+        }),
+      ),
+    if (_rn == null)
+      IconButton(
+        tooltip: s.hallZero == null ? '霍尔去零点' : '恢复霍尔原值',
+        icon: Icon(s.hallZero == null ? Icons.exposure_zero : Icons.undo),
+        onPressed: () {
+          if (s.hallZero != null) {
+            s.clearHallZero();
+          } else if (!s.zeroHall()) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('还没有霍尔数据，无法去零点')));
+          }
+          v.yScales[ChartGroup.hall]?.reset();
+        },
+      ),
     IconButton(
       tooltip: widget.landscape ? '回到竖屏' : '横屏看曲线',
       icon: Icon(widget.landscape ? Icons.stay_current_portrait : Icons.screen_rotation),
@@ -403,23 +429,33 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
         spacing: 14,
         runSpacing: 2,
         children: [
-          Text('设定 ${s.config.rateHz} Hz'),
-          Text('手机收到 ${s.rxRate.toStringAsFixed(0)}/s'),
-          Text('丢失 ${s.gaps.missing}', style: s.gaps.missing > 0 ? TextStyle(color: theme.colorScheme.error) : null),
+          if (_rn case final r?) ...[
+            Text('${r.name}（经中枢）'),
+            Text('${r.rateHz} Hz'),
+            Text('手机收到 ${r.rxRate.toStringAsFixed(0)}/s'),
+            Text('丢失 ${r.gaps.missing}', style: r.gaps.missing > 0 ? TextStyle(color: theme.colorScheme.error) : null),
+            if (r.info?.batMv != null) Text('电池 ${(r.info!.batMv! / 1000).toStringAsFixed(2)} V'),
+            if (r.info?.rssi != null) Text('信号 ${r.info!.rssi} dBm'),
+          ] else ...[
+            Text('设定 ${s.config.rateHz} Hz'),
+            Text('手机收到 ${s.rxRate.toStringAsFixed(0)}/s'),
+            Text('丢失 ${s.gaps.missing}', style: s.gaps.missing > 0 ? TextStyle(color: theme.colorScheme.error) : null),
+          ],
+          if (_rn == null && s.remotes.isNotEmpty) Text('中枢收到 ${s.remotes.length} 块板'),
           if (!widget.landscape && st != null) Text('MTU ${st.mtu}  间隔 ${st.intervalMs.toStringAsFixed(1)} ms'),
           if (st != null && (st.ringDrops > 0 || st.notifyFail > 0))
             Text('板端丢 ${st.ringDrops}  发送失败 ${st.notifyFail}', style: TextStyle(color: theme.colorScheme.error)),
-          if (s.hallZero != null) const Text('霍尔已去零点'),
-          if (s.calibration != null && s.latestOutputs != null)
+          if (_rn == null && s.hallZero != null) const Text('霍尔已去零点'),
+          if (_rn == null && s.calibration != null && s.latestOutputs != null)
             Text(
               '校准输出 ${[for (final (i, n) in s.calibration!.outputNames.indexed) '$n ${s.latestOutputs![i].toStringAsPrecision(3)}'].join('  ')}'
               '${s.calibration!.unit.isEmpty ? '' : ' ${s.calibration!.unit}'}',
             ),
-          if (s.live.length > 0 && s.live.tempC(s.live.length - 1) != null)
+          if (_buf.length > 0 && _buf.tempC(_buf.length - 1) != null)
             ValueListenableBuilder(
               valueListenable: _frame,
               builder: (_, _, _) {
-                final tc = s.live.length > 0 ? s.live.tempC(s.live.length - 1) : null;
+                final tc = _buf.length > 0 ? _buf.tempC(_buf.length - 1) : null;
                 return Text(tc == null ? '' : '霍尔芯片 ${tc.toStringAsFixed(1)} °C');
               },
             ),
@@ -483,9 +519,8 @@ class _LivePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final s = st.s;
     final v = st.v;
-    final t1 = v.pausedAt ?? st._displayT ?? s.live.latestT;
+    final t1 = v.pausedAt ?? st._displayT ?? st._buf.latestT;
     final t0 = t1 - v.window;
     SeriesPainter(
       src: st._source(),
@@ -564,6 +599,26 @@ class ParamsTab extends StatelessWidget {
         if (s.recording) const ListTile(leading: Icon(Icons.lock), title: Text('录制中，参数已锁定。停止录制后再改。')),
         if (s.busy) const LinearProgressIndicator(),
         if (s.node != null || s.calSummary != null) ...NodeSection.build(context, s, header, locked),
+        if (s.isHub || s.remotes.isNotEmpty) ...[
+          header('中枢收到的板子'),
+          if (s.remotes.isEmpty)
+            const ListTile(dense: true, title: Text('还没收到别的板子的数据'), subtitle: Text('另一块板设成 role node 并对上这块中枢后会出现在这里')),
+          for (final r in (s.remotes.values.toList()..sort((a, b) => a.slot.compareTo(b.slot))))
+            ListTile(
+              dense: true,
+              leading: Icon(r.info == null || r.info!.healthOk ? Icons.sensors : Icons.error_outline),
+              title: Text('${r.slot}号  ${r.name}'),
+              subtitle: Text(
+                '收到 ${r.rxRate.toStringAsFixed(0)}/s（设定 ${r.rateHz} Hz），手机端丢 ${r.gaps.missing}'
+                '${r.info == null ? '' : '，链路丢 ${r.info!.lost}，信号 ${r.info!.rssi ?? '-'} dBm'}'
+                '${r.info?.batMv == null ? '' : '\n电池 ${(r.info!.batMv! / 1000).toStringAsFixed(2)} V'}'
+                '${r.info?.charging == true ? '（充电中）' : ''}'
+                '${r.info?.tempC == null ? '' : '，霍尔芯片 ${r.info!.tempC!.toStringAsFixed(1)} °C'}'
+                '${r.info?.hasCal == true ? '，有校准' : ''}',
+              ),
+            ),
+          if (s.remoteBadPackets > 0) ListTile(dense: true, title: Text('解不开的转发包 ${s.remoteBadPackets} 个')),
+        ],
         header('采样'),
         choice('采样频率', '霍尔 + IMU + 磁力计一起采；实测 1000 Hz 也 0 丢包', PaddleConfig.rates, c.rateHz, (v) => '$v Hz', s.setRate),
         sw('省电定时 (eco)', '只用系统节拍，抖动约 1 ms，测功耗时用', c.ecoTiming, s.setTiming),
@@ -676,6 +731,7 @@ class ParamsTab extends StatelessWidget {
             ],
           ),
         ),
+        const DecodeBenchTile(),
         ListTile(
           title: const Text('重新读取参数'),
           trailing: const Icon(Icons.refresh),
@@ -1012,4 +1068,44 @@ class _RgbControlState extends State<RgbControl> {
       ),
     );
   }
+}
+
+// ---------------------------------------------------------------- decode speed
+
+/// Runs the hub-stream decoder on this phone: 22 boards × 100 Hz.
+class DecodeBenchTile extends StatefulWidget {
+  const DecodeBenchTile({super.key});
+  @override
+  State<DecodeBenchTile> createState() => _DecodeBenchTileState();
+}
+
+class _DecodeBenchTileState extends State<DecodeBenchTile> {
+  String? _result;
+  bool _running = false;
+
+  Future<void> _run() async {
+    setState(() => _running = true);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    PackBenchResult.run(seconds: 2); // warm-up
+    const secs = 60.0;
+    final r = PackBenchResult.run(nodes: 22, rateHz: 100, seconds: secs);
+    if (!mounted) return;
+    setState(() {
+      _running = false;
+      _result =
+          '22 块板 × 100 Hz × ${secs.toStringAsFixed(0)} 秒 = ${r.samples} 个样本，解码用 ${r.elapsed.inMilliseconds} ms：'
+          '每个样本 ${r.nsPerSample.toStringAsFixed(0)} ns，实时解码占一个 CPU 核的 '
+          '${(r.cpuShare(secs) * 100).toStringAsFixed(3)}%（压缩后平均 ${r.bytesPerSample.toStringAsFixed(1)} 字节/样本）';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    title: const Text('手机解码速度测试'),
+    subtitle: Text(_result ?? '测中枢压缩数据在这台手机上的解码速度（22 块板 × 100 Hz）'),
+    trailing: _running
+        ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+        : const Icon(Icons.speed),
+    onTap: _running ? null : _run,
+  );
 }

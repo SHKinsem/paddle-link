@@ -188,6 +188,86 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     s.dispose();
   });
+  testWidgets('hub: forwarded boards on the curve page and the parameter page', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final t = HubTransport();
+    final s = PaddleSession(t, deviceName: 'PADDLE-NODE-1188');
+    unawaited(s.start());
+    await tester.pumpWidget(MaterialApp(home: PaddleDevicePage(session: s)));
+    for (var k = 0; k < 5; k++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(s.isHub, isTrue, reason: s.log.join('|'));
+    for (var b = 0; b < 20; b++) {
+      final vals = Int16List(16 * 12), flags = Uint8List(16)..fillRange(0, 16, 0x0F);
+      for (var i = 0; i < 16; i++) {
+        for (var c = 0; c < 12; c++) {
+          vals[i * 12 + c] = (1000 * math.sin((b * 16 + i) / 10 + c)).round();
+        }
+      }
+      final seq = b * 16;
+      t.remoteCtl.add(Uint8List.fromList([0xB2, 3, seq & 0xFF, seq >> 8, 16, ...PackCodec.encode(vals, flags, 16)]));
+    }
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(s.remotes[3]!.received, 320);
+    expect(find.text('中枢收到 1 块板'), findsOneWidget);
+    await tester.tap(find.text('本板'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('3号 3041').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('PADDLE-NODE-3041（经中枢）'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('参数'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('中枢收到的板子'), findsOneWidget);
+    expect(find.text('3号  PADDLE-NODE-3041'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    s.dispose();
+  });
+}
+
+final class HubTransport implements PaddleHubTransport {
+  final consoleCtl = StreamController<Uint8List>.broadcast(sync: true);
+  final dataCtl = StreamController<Uint8List>.broadcast(sync: true);
+  final remoteCtl = StreamController<Uint8List>.broadcast(sync: true);
+  final gone = Completer<void>();
+
+  @override
+  Stream<Uint8List> get console => consoleCtl.stream;
+  @override
+  Stream<Uint8List> get data => dataCtl.stream;
+  @override
+  Stream<Uint8List> get remote => remoteCtl.stream;
+  @override
+  Future<void> get disconnected => gone.future;
+  @override
+  Future<void> writeConsole(Uint8List bytes) async {
+    final cmd = String.fromCharCodes(bytes).trim();
+    final reply = switch (cmd) {
+      'status' =>
+        'cfg rate 100 Hz, spi 1000 kHz, timing precise, acq on, stream on, tx 0 dBm\r\n'
+            'rng hall avg 32x range 150 mT, acc 16 g, gyro 2000 dps, odr 208 Hz, fw paddle_node 0.6.2\r\n'
+            'link hub, slots 4, frames 100, rx 90, crcErr 0, nodes 1, fwd off, adv on (auto)\r\n'
+            'stats frames 0, late 0\r\n',
+      'remote' =>
+        'rxinfo 3 PADDLE-NODE-3041 rate 100 hall 150 acc 16 gyro 2000 bat 3920 temp 24.1 status 0x03 '
+            'rssi -52 pkts 120 samples 1200 lost 0 dup 0 ooo 0 resync 0 overflow 0 age 20\r\n'
+            'remote: 1 node(s) heard\r\n',
+      _ => 'ok\r\n',
+    };
+    scheduleMicrotask(() => consoleCtl.add(Uint8List.fromList(reply.codeUnits)));
+  }
+
+  @override
+  Future<Uint8List> readStats() async => Uint8List(52);
+  @override
+  Future<void> close() async {
+    if (!gone.isCompleted) gone.complete();
+  }
 }
 
 final class NodeTransport implements PaddleTransport {

@@ -12,6 +12,7 @@ export 'src/util.dart' show SerialQueue, SequenceTracker, WrappingSequenceTracke
 export 'src/protocol.dart';
 export 'src/config.dart';
 export 'src/console.dart';
+export 'src/hub.dart';
 export 'src/live.dart';
 export 'src/node.dart';
 export 'src/reading.dart';
