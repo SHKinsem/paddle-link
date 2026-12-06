@@ -151,12 +151,14 @@ abstract final class ShakeFit {
         mean[a] += yh[i][a] / keep.length;
       }
     }
+    var tested = 0;
     for (var f = 0; f < 5; f++) {
       final tr = <int>[], te = <int>[];
       for (final i in keep) {
         ((i ~/ blockLen) % 5 == f ? te : tr).add(i);
       }
       if (te.isEmpty || tr.length < 20) continue;
+      tested += te.length;
       final c = _solve(tr.map((i) => xh[i]).toList(), tr.map((i) => yh[i]).toList());
       for (final i in te) {
         final p = _predict(c, xh[i]);
@@ -165,6 +167,11 @@ abstract final class ShakeFit {
           sse[a] += r * r;
         }
       }
+    }
+    // Every sample should have been predicted by a fit that did not see it;
+    // otherwise sdAfter would claim more than the data can show.
+    if (tested < keep.length) {
+      throw ArgumentError('recording too short to cross-check the fit (${keep.length} samples, need ~${5 * blockLen} or more)');
     }
     for (final i in keep) {
       for (var a = 0; a < 3; a++) {

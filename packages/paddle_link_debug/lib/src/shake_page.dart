@@ -17,7 +17,7 @@ class ShakeCalPage extends StatefulWidget {
   State<ShakeCalPage> createState() => _ShakeCalPageState();
 }
 
-enum _Phase { ready, hold, shake, result, writing, done }
+enum _Phase { ready, hold, shake, result, writing, zeroWait, zeroing, done }
 
 class _ShakeCalPageState extends State<ShakeCalPage> {
   static const holdTime = Duration(seconds: 2);
@@ -127,17 +127,28 @@ class _ShakeCalPageState extends State<ShakeCalPage> {
     _setPhase(_Phase.ready);
   }
 
+  /// Writes the terms, then re-zeros: B0 and AREF must describe the same
+  /// still pose, or KA · (a − AREF) would shift every calibrated output by a
+  /// constant. `cal zero` (paddle_node 0.7.6+) takes B0, AREF and TREF together.
   Future<void> _write() async {
     final f = _fit!;
+    _error = null;
     _setPhase(_Phase.writing);
     final ok = await s.writeShakeCompensation(f.ka, f.kw, _aref!);
     if (!mounted) return;
-    if (ok) {
-      _setPhase(_Phase.done);
-    } else {
+    if (!ok) {
       _error = '写入失败：${s.lastError ?? ''}';
       _setPhase(_Phase.result);
+      return;
     }
+    _setPhase(_Phase.zeroWait);
+    await Future<void>.delayed(const Duration(seconds: 3));
+    if (!mounted) return;
+    _setPhase(_Phase.zeroing);
+    final z = await s.calZero();
+    if (!mounted) return;
+    if (!z) _error = '系数已写入，但取零点失败：${s.lastError ?? ''}。请桨不受力时在节点页点「现场取零点」。';
+    _setPhase(_Phase.done);
   }
 
   @override
@@ -186,6 +197,13 @@ class _ShakeCalPageState extends State<ShakeCalPage> {
             const SizedBox(height: 12),
             OutlinedButton(onPressed: _cancel, child: const Text('取消')),
           ],
+          if (phase == _Phase.zeroWait || phase == _Phase.zeroing) ...[
+            Text('系数已写入。握住不动，取零点', style: t.headlineSmall),
+            const SizedBox(height: 8),
+            const LinearProgressIndicator(),
+            const SizedBox(height: 8),
+            Text(phase == _Phase.zeroWait ? '3 秒后开始，桨不受力，保持静止' : '正在取零点（2 秒）…'),
+          ],
           if (phase == _Phase.result || phase == _Phase.writing || phase == _Phase.done) ..._result(context),
         ],
       ),
@@ -221,6 +239,7 @@ class _ShakeCalPageState extends State<ShakeCalPage> {
         '${f.leftOut > 0 ? '，陀螺到量程上限的 ${f.leftOut} 个样本没用' : ''}',
         style: t.bodySmall,
       ),
+      const Text('写入后会自动重新取零点：点按钮后握住不动、不加负载，大约 5 秒。'),
       if (!f.enoughMotion)
         Text('甩得不够用力（加速度变化不到 2 g），建议重来。', style: TextStyle(color: Theme.of(context).colorScheme.error)),
       const SizedBox(height: 8),
@@ -238,9 +257,7 @@ class _ShakeCalPageState extends State<ShakeCalPage> {
       if (_error != null) Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
       const SizedBox(height: 12),
       if (phase == _Phase.done) ...[
-        const Text('已写入板子并保存。之后的校准输出和录制 CSV（hall_comp 列）都会扣掉晃动部分。'),
-        const SizedBox(height: 4),
-        const Text('建议桨装好、不受力时再点一次「现场取零点」。'),
+        const Text('已写入板子并保存，零点也重新取过了。之后的校准输出和录制 CSV（hall_comp 列）都会扣掉晃动部分。'),
         const SizedBox(height: 12),
         FilledButton(onPressed: () => Navigator.pop(context), child: const Text('完成')),
       ] else
@@ -250,7 +267,7 @@ class _ShakeCalPageState extends State<ShakeCalPage> {
             FilledButton.icon(
               onPressed: phase == _Phase.writing ? null : _write,
               icon: const Icon(Icons.save),
-              label: Text(good ? '写入板子' : '仍然写入'),
+              label: Text(good ? '写入板子并取零点' : '仍然写入'),
             ),
             OutlinedButton(onPressed: phase == _Phase.writing ? null : _start, child: const Text('重来')),
           ],

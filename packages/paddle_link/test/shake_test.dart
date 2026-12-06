@@ -37,6 +37,13 @@ void main() {
       expect(r.enoughMotion, isTrue);
     });
 
+    test('refuses a capture too short to cross-check', () {
+      final data = [
+        for (var i = 0; i < 280; i++) ShakeSample(i / 100, [math.sin(i / 7) * 50, 0, 0], [math.sin(i / 7), 0, 1], [0, 0, 0]),
+      ];
+      expect(() => ShakeFit.fit(data), throwsArgumentError);
+    });
+
     test('leaves out samples around gyro saturation', () {
       final data = [
         for (var i = 0; i < 1000; i++)
