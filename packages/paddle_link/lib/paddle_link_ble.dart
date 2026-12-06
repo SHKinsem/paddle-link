@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:universal_ble/universal_ble.dart';
 import 'src/hub.dart';
 import 'src/node.dart';
@@ -98,6 +99,35 @@ final class PaddleBleTransport implements PaddleHubTransport {
 
   static Future<void> requestPermissions() => UniversalBle.requestPermissions();
 
+  /// Services the browser must be told about up front (Web Bluetooth only
+  /// lets a page use services named when the device was picked).
+  static final webOptions = PlatformConfig(
+    web: WebOptions(optionalServices: [PaddleGatt.service, PaddleGatt.nusService]),
+  );
+
+  /// Web: opens the browser's device chooser (must run from a click) for
+  /// boards named PADDLE-* or advertising the paddle service; null when the
+  /// person cancels.
+  static Future<BleDevice?> pick() async {
+    final got = Completer<BleDevice?>();
+    final sub = UniversalBle.scanStream.listen((d) {
+      if (!got.isCompleted) got.complete(d);
+    });
+    try {
+      await UniversalBle.startScan(
+        scanFilter: ScanFilter(withNamePrefix: [PaddleGatt.namePrefix], withServices: [PaddleGatt.service]),
+        platformConfig: webOptions,
+      );
+      return await got.future.timeout(const Duration(seconds: 2), onTimeout: () => null);
+    } catch (e) {
+      final m = '$e';
+      if (m.contains('cancel') || m.contains('NotFoundError')) return null;
+      rethrow;
+    } finally {
+      await sub.cancel();
+    }
+  }
+
   /// Scans for boards advertising the paddle service (name PADDLE-*).
   static Stream<BleDevice> scan({Duration timeout = const Duration(seconds: 10)}) async* {
     final seen = <String>{};
@@ -138,10 +168,14 @@ final class PaddleBleTransport implements PaddleHubTransport {
         throw PaddleWrongFirmwareException(hasConsole: services.contains(PaddleGatt.nusService));
       }
       var mtu = 23;
-      try {
-        mtu = await UniversalBle.requestMtu(deviceId, 247);
-      } catch (_) {
-        /* iOS negotiates on its own */
+      if (kIsWeb) {
+        mtu = 247; // the browser negotiates on its own and cannot be asked
+      } else {
+        try {
+          mtu = await UniversalBle.requestMtu(deviceId, 247);
+        } catch (_) {
+          /* iOS negotiates on its own */
+        }
       }
       final t = PaddleBleTransport._(deviceId, mtu);
       t._console.listen((_) {});

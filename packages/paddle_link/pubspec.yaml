@@ -1,6 +1,6 @@
 name: paddle_link
 description: "Phone link to the paddle Hall boards (paddle_bench, paddle_node) - sample and reading streams, calibration, parameters, phone-side recordings. No UI."
-version: 0.3.0
+version: 0.4.0
 publish_to: none
 environment:
   sdk: '>=3.9.0 <4.0.0'

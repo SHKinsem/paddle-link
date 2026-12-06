@@ -1,81 +1,58 @@
-import 'dart:io';
-import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:paddle_link/paddle_link.dart';
-import 'package:path_provider/path_provider.dart';
+import 'store_io.dart' if (dart.library.js_interop) 'store_web.dart' as impl;
 
-/// Saved recordings on the phone (app documents/recordings/*.pbr).
-final class RecordingStore {
-  static Future<Directory> dir() async {
-    final d = Directory('${(await getApplicationDocumentsDirectory()).path}/recordings');
-    await d.create(recursive: true);
-    return d;
-  }
+/// Saved recordings: app documents/recordings/*.pbr on phones, the browser's
+/// own storage (IndexedDB) on the web. Exports go to the share sheet on
+/// phones and to the browser's downloads on the web.
+abstract final class RecordingStore {
+  /// Where recordings live, for messages ("手机" / "浏览器").
+  static String get where => impl.where;
 
-  static Future<List<SavedRecording>> list() async {
-    final d = await dir();
-    final out = <SavedRecording>[];
-    await for (final f in d.list()) {
-      if (f is! File || !f.path.endsWith(Pbr.ext)) continue;
-      try {
-        final raf = await f.open();
-        final head = await raf.read(64 * 1024);
-        await raf.close();
-        out.add(SavedRecording(f, RecordingData.readHeader(head), await f.length()));
-      } catch (_) {
-        out.add(SavedRecording(f, null, await f.length()));
-      }
-    }
-    out.sort((a, b) => b.file.path.compareTo(a.file.path));
-    return out;
-  }
+  static Future<List<SavedRecording>> list() => impl.list();
 
-  static Future<RecordingData> load(File f) async {
-    final path = f.path;
-    return Isolate.run(() => RecordingData.decode(File(path).readAsBytesSync()));
-  }
+  /// A [RecordingOutput] (web) or a file (phones) for
+  /// [PaddleSession.startRecordingTo].
+  static Future<Object> open(String fileName) => impl.open(fileName);
 
-  /// Writes a CSV next to the cache and returns it (runs off the UI thread).
-  static Future<File> exportCsv(File f) async {
-    final tmp = await getTemporaryDirectory();
-    final src = f.path;
-    final name = f.uri.pathSegments.last.replaceAll(Pbr.ext, '.csv');
-    final out = '${tmp.path}/$name';
-    await Isolate.run(() async {
-      final d = RecordingData.decode(File(src).readAsBytesSync());
-      final sink = File(out).openWrite();
-      d.writeCsv(sink);
-      await sink.flush();
-      await sink.close();
-    });
-    return File(out);
-  }
+  static Future<RecordingData> load(SavedRecording r) => impl.load(r);
+
+  /// The recording as a PBR1 file.
+  static Future<Uint8List> bytes(SavedRecording r) => impl.bytes(r);
+
+  /// Exports the CSV (share sheet on phones, download on the web).
+  static Future<void> exportCsv(SavedRecording r) => impl.exportCsv(r);
+
+  /// Shares / downloads the raw .pbr file.
+  static Future<void> exportRaw(SavedRecording r) => impl.exportRaw(r);
 
   /// Renames the recording (stored in the header copy, file name unchanged).
-  static Future<void> rename(File f, String name) async {
-    final bytes = await f.readAsBytes();
-    final h = RecordingData.readHeader(bytes);
-    final hl = ByteData.sublistView(bytes).getUint32(4, Endian.little);
-    final tmp = File('${f.path}.tmp');
-    final w = await RecordingWriter.create(
-      tmp,
-      RecordingHeader(startedAt: h.startedAt, device: h.device, name: name, config: h.config),
-    );
-    await w.close();
-    final sink = tmp.openWrite(mode: FileMode.append);
-    sink.add(bytes.sublist(8 + hl));
-    await sink.close();
-    await tmp.rename(f.path);
-  }
+  static Future<void> rename(SavedRecording r, String name) => impl.rename(r, name);
+
+  static Future<void> delete(SavedRecording r) => impl.delete(r);
+
+  /// Web: .pbr files can be imported (e.g. recorded on the phone).
+  static bool get canImport => impl.canImport;
+
+  /// Web: opens a file chooser and stores the picked .pbr files.
+  static Future<int> pickAndImport() => impl.pickAndImport();
+
+  /// Rough sample count of a recording [bytes] long.
+  static int approxSamples(int bytes) => (bytes ~/ (PaddlePacket.sampleBytes + 2)).clamp(0, 1 << 31);
+
+  /// CSV file name for a recording.
+  static String csvName(SavedRecording r) => r.fileName.replaceAll(Pbr.ext, '.csv');
 }
 
 final class SavedRecording {
-  final File file;
+  /// File path (phones) or storage key (web).
+  final String id;
+  final String fileName;
   final RecordingHeader? header;
   final int bytes;
-  const SavedRecording(this.file, this.header, this.bytes);
+  const SavedRecording(this.id, this.fileName, this.header, this.bytes);
 
   /// Rough sample count from the size (exact once loaded).
-  int get approxSamples => (bytes ~/ (PaddlePacket.sampleBytes + 2)).clamp(0, 1 << 31);
-  String get title => header?.name ?? file.uri.pathSegments.last;
+  int get approxSamples => RecordingStore.approxSamples(bytes);
+  String get title => header?.name ?? fileName;
 }

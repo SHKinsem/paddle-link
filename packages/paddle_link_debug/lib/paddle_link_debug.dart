@@ -19,6 +19,7 @@ export 'src/chart.dart'
         axisColors;
 export 'src/device_page.dart'
     show PaddleDevicePage, RgbControl, DecodeBenchTile, LiveTab, LiveViewSettings, ParamsTab, ConsoleTab, setLandscape;
+export 'src/demo.dart' show PaddleDemoTransport;
 export 'src/recordings_page.dart' show PaddleRecordingsPage, PaddleViewerPage;
 export 'src/scan_page.dart' show PaddleScanPage;
 export 'src/store.dart' show RecordingStore, SavedRecording;

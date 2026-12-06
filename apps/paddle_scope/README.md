@@ -20,3 +20,25 @@ flutter build apk --release --target-platform android-arm64
 ```
 
 包名 `com.atomylab.paddle_scope`，和 link_app 用同一把测试签名，可覆盖安装旧版。
+
+扫描页还有“演示板子”：不接硬件时用的假 paddle_node 0.6.2 中枢（带两块远端板子，发 0.6.2 压缩块），所有页面都能点。
+
+## 电脑网页版（0.4.0 起）
+
+同一份代码编译成网页（Flutter web），Edge / Chrome 里用网页蓝牙连板子，功能和手机版一样（含中枢转发的板子）。区别：
+
+- 连接：点“选择板子”，浏览器弹出自己的蓝牙列表（网页不能后台扫描，必须由点击打开）。
+- 录制存在浏览器里（IndexedDB，按网址 `http://localhost:8010` 保存，录制中每 2 秒落一次盘），
+  “已保存”里下载 CSV / .pbr，也能“导入 .pbr”看手机录的文件。
+- 宽窗口不进手机的横屏全屏模式；控制台输入框自动聚焦，回车发送；录制命名框回车开始。
+
+```bash
+cd apps/paddle_scope
+tool/build_web.sh 0.4.0 /mnt/project-files/paddle-app/paddle-web-0.4.0   # 出 paddle-web-0.4.0.zip
+```
+
+zip 里是 `web/`（编译好的网页）+ `serve.py`（只用 Python 标准库的本地服务，固定 MIME 类型）+
+`打开桨板曲线网页版.bat`（双击：开服务并用 Edge 打开 http://localhost:8010）+ `说明.txt`。
+网页蓝牙只在 https 或 localhost 下可用，所以必须经本地服务打开，不能直接双击 index.html。
+核心测试也能在浏览器里跑：`CHROME_EXECUTABLE=... flutter test --platform chrome test/hub_test.dart`
+（写文件的测试在浏览器里不适用）。

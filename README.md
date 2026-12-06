@@ -8,7 +8,7 @@ API 和数据流，数据怎么处理、怎么展示由产品 App 自己决定�
 |---|---|---|
 | `packages/paddle_link` | 核心：扫描连接、数据流、参数、校准、录制/CSV。**没有界面** | 产品 App 直接依赖 |
 | `packages/paddle_link_debug` | 调试界面：扫描列表、实时曲线、全部参数、控制台、录制回看、节点/校准面板 | 产品 App 的“调试模式”入口 |
-| `apps/paddle_scope` | 示例 App「桨板曲线」，只是 `paddle_link_debug` 的壳 | 台架测试、现场调试 |
+| `apps/paddle_scope` | 示例 App「桨板曲线」，只是 `paddle_link_debug` 的壳；同一份代码还出**电脑网页版**（Edge/Chrome 网页蓝牙，见该目录 README） | 台架测试、现场调试 |
 
 ## 产品 App 怎么接
 
