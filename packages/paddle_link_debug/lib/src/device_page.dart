@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -39,12 +40,13 @@ class _PaddleDevicePageState extends State<PaddleDevicePage> with SingleTickerPr
 
   Future<void> _toggleRecord() async {
     if (s.recording) {
-      final f = await s.stopRecording();
-      if (f != null && mounted) {
-        setState(() => _savedNote = '已保存：${f.uri.pathSegments.last}');
+      final name = s.recorder?.fileName;
+      await s.stopRecording();
+      if (name != null && mounted) {
+        setState(() => _savedNote = '已保存：$name');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('录制已保存到手机'),
+            content: Text('录制已保存到${RecordingStore.where}'),
             action: SnackBarAction(
               label: '查看',
               onPressed: () =>
@@ -57,11 +59,11 @@ class _PaddleDevicePageState extends State<PaddleDevicePage> with SingleTickerPr
     }
     final name = await showDialog<String>(context: context, builder: (_) => const _NameDialog());
     if (name == null) return;
-    await s.startRecording(await RecordingStore.dir(), name);
+    await s.startRecordingTo(RecordingStore.open, name);
   }
 
   Widget _recordButton() => IconButton(
-    tooltip: s.recording ? '停止录制并保存' : '开始录制（存到手机）',
+    tooltip: s.recording ? '停止录制并保存' : '开始录制（存到${RecordingStore.where}）',
     icon: Icon(s.recording ? Icons.stop_circle : Icons.fiber_manual_record, color: s.recording ? Colors.red : null),
     onPressed: s.connected ? _toggleRecord : null,
   );
@@ -70,7 +72,10 @@ class _PaddleDevicePageState extends State<PaddleDevicePage> with SingleTickerPr
   Widget build(BuildContext context) {
     final r = s.recorder;
     // Landscape on the curve tab: curves only, full screen.
-    if (MediaQuery.orientationOf(context) == Orientation.landscape && _tabs.index == 0) {
+    // Only on phones (short side < 600): a desktop browser window is landscape too.
+    if (MediaQuery.orientationOf(context) == Orientation.landscape &&
+        MediaQuery.sizeOf(context).shortestSide < 600 &&
+        _tabs.index == 0) {
       return Scaffold(
         body: SafeArea(
           child: LiveTab(
@@ -165,6 +170,7 @@ class _NameDialogState extends State<_NameDialog> {
     content: TextField(
       controller: _c,
       autofocus: true,
+      onSubmitted: (v) => Navigator.pop(context, v.trim()), // Enter on a keyboard
       decoration: const InputDecoration(labelText: '名称（可不填，默认用时间）'),
     ),
     actions: [
@@ -368,11 +374,12 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
           v.yScales[ChartGroup.hall]?.reset();
         },
       ),
-    IconButton(
-      tooltip: widget.landscape ? '回到竖屏' : '横屏看曲线',
-      icon: Icon(widget.landscape ? Icons.stay_current_portrait : Icons.screen_rotation),
-      onPressed: () => setLandscape(!widget.landscape),
-    ),
+    if (!kIsWeb)
+      IconButton(
+        tooltip: widget.landscape ? '回到竖屏' : '横屏看曲线',
+        icon: Icon(widget.landscape ? Icons.stay_current_portrait : Icons.screen_rotation),
+        onPressed: () => setLandscape(!widget.landscape),
+      ),
   ];
 
   Widget _charts() {
@@ -432,13 +439,13 @@ class _LiveTabState extends State<LiveTab> with SingleTickerProviderStateMixin, 
           if (_rn case final r?) ...[
             Text('${r.name}（经中枢）'),
             Text('${r.rateHz} Hz'),
-            Text('手机收到 ${r.rxRate.toStringAsFixed(0)}/s'),
+            Text('${kIsWeb ? '电脑' : '手机'}收到 ${r.rxRate.toStringAsFixed(0)}/s'),
             Text('丢失 ${r.gaps.missing}', style: r.gaps.missing > 0 ? TextStyle(color: theme.colorScheme.error) : null),
             if (r.info?.batMv != null) Text('电池 ${(r.info!.batMv! / 1000).toStringAsFixed(2)} V'),
             if (r.info?.rssi != null) Text('信号 ${r.info!.rssi} dBm'),
           ] else ...[
             Text('设定 ${s.config.rateHz} Hz'),
-            Text('手机收到 ${s.rxRate.toStringAsFixed(0)}/s'),
+            Text('${kIsWeb ? '电脑' : '手机'}收到 ${s.rxRate.toStringAsFixed(0)}/s'),
             Text('丢失 ${s.gaps.missing}', style: s.gaps.missing > 0 ? TextStyle(color: theme.colorScheme.error) : null),
           ],
           if (_rn == null && s.remotes.isNotEmpty) Text('中枢收到 ${s.remotes.length} 块板'),
@@ -771,12 +778,21 @@ class ConsoleTab extends StatefulWidget {
 
 class _ConsoleTabState extends State<ConsoleTab> {
   final _c = TextEditingController();
+  final _focus = FocusNode();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
 
   void _send() {
     final t = _c.text.trim();
     if (t.isEmpty) return;
     _c.clear();
     widget.session.rawCommand(t);
+    _focus.requestFocus(); // keep typing the next command
   }
 
   @override
@@ -800,6 +816,8 @@ class _ConsoleTabState extends State<ConsoleTab> {
               Expanded(
                 child: TextField(
                   controller: _c,
+                  focusNode: _focus,
+                  autofocus: kIsWeb, // on a computer: just start typing
                   decoration: const InputDecoration(hintText: '命令，例如 help、status', isDense: true),
                   onSubmitted: (_) => _send(),
                 ),

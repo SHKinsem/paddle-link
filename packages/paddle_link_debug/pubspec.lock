@@ -254,7 +254,7 @@ packages:
       path: "../paddle_link"
       relative: true
     source: path
-    version: "0.1.0"
+    version: "0.3.0"
   path:
     dependency: transitive
     description:
@@ -469,7 +469,7 @@ packages:
     source: hosted
     version: "15.4.0"
   web:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: web
       sha256: "868d88a33d8a87b18ffc05f9f030ba328ffefba92d6c127917a2ba740f9cfe4a"

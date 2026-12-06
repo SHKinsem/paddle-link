@@ -45,7 +45,47 @@ const statusV2 = [
   'stats frames 10, late 0, maxLate 3 us, acq avg 120 max 140 us, ringDrop 0, notifyFail 0, hallCrc 0, sent 10, uptime 5 s',
 ];
 
+final class _MemOut implements RecordingOutput {
+  final b = BytesBuilder();
+  bool closed = false;
+  @override
+  void add(List<int> bytes) => b.add(bytes);
+  @override
+  Future<void> close() async => closed = true;
+}
+
 void main() {
+  test('recording to any RecordingOutput (web keeps it in the browser)', () async {
+    final out = _MemOut();
+    final w = RecordingWriter.open(
+      out,
+      RecordingHeader(
+        startedAt: DateTime(2026, 12, 6),
+        device: 'PADDLE-NODE-DEMO',
+        name: 'mem',
+        config: const PaddleConfig(),
+      ),
+      fileName: '20261206-000000.pbr',
+    );
+    w.add(PaddlePacket.encode([PaddleSample(7, 1000, Int16List(12), 0x0F)]));
+    w.add(PaddlePacket.encode([PaddleSample(8, 11000, Int16List(12)..[0] = 100, 0x0F)]));
+    await w.close();
+    expect(out.closed, isTrue);
+    expect(w.file, isNull);
+    final d = RecordingData.decode(out.b.toBytes());
+    expect(d.header.name, 'mem');
+    expect(d.length, 2);
+    expect(d.rawAt(0, 1), 100);
+    // A rewritten header (rename) keeps the data readable.
+    final h2 = RecordingWriter.headerBytes(
+      RecordingHeader(startedAt: d.header.startedAt, device: 'x', name: 'renamed', config: d.header.config),
+    );
+    final hl = ByteData.sublistView(out.b.toBytes()).getUint32(4, Endian.little);
+    final again = Uint8List.fromList([...h2, ...out.b.toBytes().sublist(8 + hl)]);
+    expect(RecordingData.decode(again).header.name, 'renamed');
+    expect(RecordingData.decode(again).length, 2);
+  });
+
   test('packet round trip and flags', () {
     final s = [sample(65534, 100), sample(65535, 1100, flags: 0x06), sample(0, 2100)];
     final p = PaddlePacket.encode(s);
@@ -216,7 +256,7 @@ void main() {
     final hot = PaddleSample(1, 1000, Int16List(12), 0x8F, 17522 + 120);
     w.add(PaddlePacket.encode([hot], withTemp: true));
     await w.close();
-    final d = RecordingData.decode(await w.file.readAsBytes());
+    final d = RecordingData.decode(await w.file!.readAsBytes());
     expect(d.length, 2);
     expect(d.tempC(0), isNull);
     expect(d.tempC(1), closeTo(27, 1e-9));
@@ -240,7 +280,7 @@ void main() {
     w.add(PaddlePacket.encode([sample(3, 6000, flags: 0x06)])); // one lost, mag off
     await w.close();
     expect(w.samples, 3);
-    final bytes = await w.file.readAsBytes();
+    final bytes = await w.file!.readAsBytes();
     final d = RecordingData.decode(bytes);
     expect(d.length, 3);
     expect(d.missing, 1);

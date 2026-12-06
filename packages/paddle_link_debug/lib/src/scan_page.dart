@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:paddle_link/paddle_link.dart';
 import 'package:paddle_link/paddle_link_ble.dart';
+import 'demo.dart';
 import 'device_page.dart';
 import 'recordings_page.dart';
 
@@ -23,7 +25,34 @@ class _PaddleScanPageState extends State<PaddleScanPage> {
   @override
   void initState() {
     super.initState();
-    _startScan();
+    // A browser only lists devices from its own chooser, opened by a click.
+    if (!kIsWeb) _startScan();
+  }
+
+  /// Web: the browser's Bluetooth chooser, then straight to the board.
+  Future<void> _pick() async {
+    setState(() => _error = null);
+    try {
+      final d = await PaddleBleTransport.pick();
+      if (d != null) await _connect(d);
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _error = '$e'.contains('globally disabled') || '$e'.contains('not supported')
+              ? '这个浏览器不能用蓝牙。请用 Edge 或 Chrome，并确认电脑蓝牙已打开。'
+              : '选择设备失败：$e',
+        );
+      }
+    }
+  }
+
+  Future<void> _openDemo() async {
+    final session = PaddleSession(PaddleDemoTransport(), deviceName: PaddleDemoTransport.name);
+    await session.start();
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => PaddleDevicePage(session: session)));
+    await session.disconnect();
+    session.dispose();
   }
 
   Future<void> _startScan() async {
@@ -73,7 +102,7 @@ class _PaddleScanPageState extends State<PaddleScanPage> {
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => PaddleDevicePage(session: session!)));
     await session.disconnect();
     session.dispose();
-    if (mounted) _startScan();
+    if (mounted && !kIsWeb) _startScan();
   }
 
   @override
@@ -104,12 +133,34 @@ class _PaddleScanPageState extends State<PaddleScanPage> {
               padding: const EdgeInsets.all(16),
               child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
             ),
+          if (kIsWeb) ...[
+            ListTile(
+              leading: const Icon(Icons.bluetooth_searching),
+              title: const Text('连接板子'),
+              subtitle: const Text(
+                '点右边按钮，浏览器会弹出蓝牙设备列表，选 PADDLE-NODE-xxxx（或 PADDLE-BENCH）再点“配对”。'
+                '中枢也一样连，曲线页下方的“本板”下拉框可以切到中枢收到的其它板子，参数页有中枢收到的板子列表。需要 Edge 或 Chrome，电脑蓝牙要开着。',
+              ),
+              isThreeLine: true,
+              trailing: _connecting != null
+                  ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+                  : FilledButton.icon(onPressed: _pick, icon: const Icon(Icons.bluetooth), label: const Text('选择板子')),
+            ),
+          ] else
+            ListTile(
+              title: Text(_scanning ? '正在找板子…' : '找到 ${list.length} 块板子'),
+              subtitle: const Text('板子要运行 paddle_bench 或 paddle_node 固件（蓝牙名 PADDLE-BENCH / PADDLE-NODE-xxxx）'),
+              trailing: _scanning
+                  ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+                  : FilledButton.tonal(onPressed: _startScan, child: const Text('重新扫描')),
+            ),
+          const Divider(height: 1),
           ListTile(
-            title: Text(_scanning ? '正在找板子…' : '找到 ${list.length} 块板子'),
-            subtitle: const Text('板子要运行 paddle_bench 或 paddle_node 固件（蓝牙名 PADDLE-BENCH / PADDLE-NODE-xxxx）'),
-            trailing: _scanning
-                ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
-                : FilledButton.tonal(onPressed: _startScan, child: const Text('重新扫描')),
+            leading: const Icon(Icons.science_outlined),
+            title: const Text('演示板子（不用硬件）'),
+            subtitle: const Text('假的 paddle_node 中枢（带两块远端板子）：曲线、参数、控制台、录制都能点，用来熟悉界面'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _connecting == null ? _openDemo : null,
           ),
           const Divider(height: 1),
           for (final d in list)

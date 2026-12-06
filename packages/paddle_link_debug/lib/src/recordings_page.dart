@@ -1,7 +1,7 @@
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:paddle_link/paddle_link.dart';
-import 'package:share_plus/share_plus.dart';
 import 'chart.dart';
 import 'device_page.dart' show setLandscape;
 import 'store.dart';
@@ -30,13 +30,7 @@ class _PaddleRecordingsPageState extends State<PaddleRecordingsPage> {
   Future<void> _exportCsv(SavedRecording r) async {
     setState(() => _busy = '正在生成 CSV…');
     try {
-      final csv = await RecordingStore.exportCsv(r.file);
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [XFile(csv.path, mimeType: 'text/csv')],
-          subject: r.title,
-        ),
-      );
+      await RecordingStore.exportCsv(r);
     } catch (e) {
       _snack('导出失败：$e');
     } finally {
@@ -45,12 +39,11 @@ class _PaddleRecordingsPageState extends State<PaddleRecordingsPage> {
   }
 
   Future<void> _shareRaw(SavedRecording r) async {
-    await SharePlus.instance.share(
-      ShareParams(
-        files: [XFile(r.file.path, mimeType: 'application/octet-stream')],
-        subject: r.title,
-      ),
-    );
+    try {
+      await RecordingStore.exportRaw(r);
+    } catch (e) {
+      _snack('导出失败：$e');
+    }
   }
 
   Future<void> _rename(SavedRecording r) async {
@@ -68,7 +61,7 @@ class _PaddleRecordingsPageState extends State<PaddleRecordingsPage> {
     );
     if (name == null || name.isEmpty) return;
     try {
-      await RecordingStore.rename(r.file, name);
+      await RecordingStore.rename(r, name);
     } catch (e) {
       _snack('重命名失败：$e');
     }
@@ -88,7 +81,7 @@ class _PaddleRecordingsPageState extends State<PaddleRecordingsPage> {
       ),
     );
     if (ok != true) return;
-    await r.file.delete();
+    await RecordingStore.delete(r);
     _reload();
   }
 
@@ -100,7 +93,25 @@ class _PaddleRecordingsPageState extends State<PaddleRecordingsPage> {
   Widget build(BuildContext context) {
     final items = _items;
     return Scaffold(
-      appBar: AppBar(title: const Text('已保存的曲线')),
+      appBar: AppBar(
+        title: const Text('已保存的曲线'),
+        actions: [
+          if (RecordingStore.canImport)
+            TextButton.icon(
+              icon: const Icon(Icons.upload_file),
+              label: const Text('导入 .pbr'),
+              onPressed: () async {
+                try {
+                  final n = await RecordingStore.pickAndImport();
+                  _snack(n == 0 ? '没有导入（要选手机上导出的 .pbr 文件）' : '导入了 $n 条录制');
+                } catch (e) {
+                  _snack('导入失败：$e');
+                }
+                _reload();
+              },
+            ),
+        ],
+      ),
       body: Column(
         children: [
           if (_busy != null) ...[const LinearProgressIndicator(), Text(_busy!)],
@@ -136,8 +147,8 @@ class _PaddleRecordingsPageState extends State<PaddleRecordingsPage> {
                             _ => null,
                           },
                           itemBuilder: (_) => const [
-                            PopupMenuItem(value: 'csv', child: Text('导出 CSV（发到微信/邮箱/文件）')),
-                            PopupMenuItem(value: 'raw', child: Text('分享原始文件 .pbr')),
+                            PopupMenuItem(value: 'csv', child: Text(kIsWeb ? '下载 CSV' : '导出 CSV（发到微信/邮箱/文件）')),
+                            PopupMenuItem(value: 'raw', child: Text(kIsWeb ? '下载原始文件 .pbr' : '分享原始文件 .pbr')),
                             PopupMenuItem(value: 'rename', child: Text('重命名')),
                             PopupMenuItem(value: 'delete', child: Text('删除')),
                           ],
@@ -183,7 +194,7 @@ class _PaddleViewerPageState extends State<PaddleViewerPage> {
   @override
   void initState() {
     super.initState();
-    RecordingStore.load(widget.saved.file).then((d) {
+    RecordingStore.load(widget.saved).then((d) {
       if (!mounted) return;
       setState(() {
         _d = d;
@@ -254,18 +265,21 @@ class _PaddleViewerPageState extends State<PaddleViewerPage> {
   Widget build(BuildContext context) {
     final d = _d;
     final h = widget.saved.header!;
-    final land = MediaQuery.orientationOf(context) == Orientation.landscape;
+    // Full-screen curves only on a phone turned sideways, not in a wide browser window.
+    final land =
+        MediaQuery.orientationOf(context) == Orientation.landscape && MediaQuery.sizeOf(context).shortestSide < 600;
     return Scaffold(
       appBar: land
           ? null
           : AppBar(
               title: Text(widget.saved.title),
               actions: [
-                IconButton(
-                  tooltip: '横屏看曲线',
-                  icon: const Icon(Icons.screen_rotation),
-                  onPressed: () => setLandscape(true),
-                ),
+                if (!kIsWeb)
+                  IconButton(
+                    tooltip: '横屏看曲线',
+                    icon: const Icon(Icons.screen_rotation),
+                    onPressed: () => setLandscape(true),
+                  ),
                 IconButton(
                   tooltip: '看全部',
                   icon: const Icon(Icons.zoom_out_map),
@@ -277,12 +291,11 @@ class _PaddleViewerPageState extends State<PaddleViewerPage> {
                         }),
                 ),
                 IconButton(
-                  tooltip: '导出 CSV',
-                  icon: const Icon(Icons.ios_share),
+                  tooltip: kIsWeb ? '下载 CSV' : '导出 CSV',
+                  icon: Icon(kIsWeb ? Icons.download : Icons.ios_share),
                   onPressed: () async {
                     try {
-                      final csv = await RecordingStore.exportCsv(widget.saved.file);
-                      await SharePlus.instance.share(ShareParams(files: [XFile(csv.path, mimeType: 'text/csv')]));
+                      await RecordingStore.exportCsv(widget.saved);
                     } catch (e) {
                       if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('导出失败：$e')));

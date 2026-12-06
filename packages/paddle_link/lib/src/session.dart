@@ -458,22 +458,29 @@ final class PaddleSession extends ChangeNotifier {
   // ------------------------------------------------------------ recording
   bool get recording => recorder != null;
 
-  Future<void> startRecording(Directory dir, String name) async {
+  Future<void> startRecording(Directory dir, String name) =>
+      startRecordingTo((fileName) async => File('${dir.path}/$fileName'), name);
+
+  /// Starts a recording on whatever [open] returns for the file name
+  /// (`<yyyyMMdd-HHmmss>.pbr`): a [File] or any [RecordingOutput] (the web
+  /// debug UI keeps recordings in the browser).
+  Future<void> startRecordingTo(Future<Object> Function(String fileName) open, String name) async {
     if (recorder != null) return;
     final now = DateTime.now();
     final stamp =
         '${now.year}${_pad2(now.month)}${_pad2(now.day)}-${_pad2(now.hour)}${_pad2(now.minute)}${_pad2(now.second)}';
-    final file = File('${dir.path}/$stamp${Pbr.ext}');
-    recorder = await RecordingWriter.create(
-      file,
-      RecordingHeader(
-        startedAt: now,
-        device: deviceName,
-        name: name.isEmpty ? stamp : name,
-        config: config,
-        calibration: calibration,
-      ),
+    final fileName = '$stamp${Pbr.ext}';
+    final header = RecordingHeader(
+      startedAt: now,
+      device: deviceName,
+      name: name.isEmpty ? stamp : name,
+      config: config,
+      calibration: calibration,
     );
+    final target = await open(fileName);
+    recorder = target is File
+        ? await RecordingWriter.create(target, header)
+        : RecordingWriter.open(target as RecordingOutput, header, fileName: fileName);
     notifyListeners();
   }
 

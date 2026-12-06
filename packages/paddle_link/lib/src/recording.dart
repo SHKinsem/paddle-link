@@ -54,29 +54,66 @@ final class RecordingHeader {
   );
 }
 
-/// Appends notifications to a PBR1 file. Not thread-safe; one writer.
-final class RecordingWriter {
-  final File file;
-  final RecordingHeader header;
+/// Where a recording's bytes go: a file on phones ([RecordingWriter.create]),
+/// browser storage on the web (paddle_link_debug's web store).
+abstract interface class RecordingOutput {
+  void add(List<int> bytes);
+  Future<void> close();
+}
+
+final class _FileOutput implements RecordingOutput {
   final IOSink _sink;
+  _FileOutput(this._sink);
+  @override
+  void add(List<int> bytes) => _sink.add(bytes);
+  @override
+  Future<void> close() async {
+    await _sink.flush();
+    await _sink.close();
+  }
+}
+
+/// Appends notifications to a PBR1 recording. Not thread-safe; one writer.
+final class RecordingWriter {
+  /// The file written to; null when recording to another [RecordingOutput].
+  final File? file;
+
+  /// File name of the recording (`<stamp>.pbr`).
+  final String fileName;
+  final RecordingHeader header;
+  final RecordingOutput _out;
   final Stopwatch _clock = Stopwatch();
   int samples = 0, packets = 0, bytes = 0;
   bool _closed = false;
 
-  RecordingWriter._(this.file, this.header, this._sink);
+  RecordingWriter._(this.file, this.fileName, this.header, this._out);
 
   static Future<RecordingWriter> create(File file, RecordingHeader header) async {
     await file.parent.create(recursive: true);
-    final sink = file.openWrite();
+    return open(_FileOutput(file.openWrite()), header, fileName: file.uri.pathSegments.last, file: file);
+  }
+
+  /// Starts a recording on any [out] (writes the PBR1 header right away).
+  static RecordingWriter open(RecordingOutput out, RecordingHeader header, {required String fileName, File? file}) {
     final h = utf8.encode(jsonEncode(header.toJson()));
     final len = ByteData(4)..setUint32(0, h.length, Endian.little);
-    sink.add(Pbr.magic);
-    sink.add(len.buffer.asUint8List());
-    sink.add(h);
-    final w = RecordingWriter._(file, header, sink);
+    out.add(Pbr.magic);
+    out.add(len.buffer.asUint8List());
+    out.add(h);
+    final w = RecordingWriter._(file, fileName, header, out);
     w.bytes = 8 + h.length;
     w._clock.start();
     return w;
+  }
+
+  /// The PBR1 file header alone (for re-writing a header, e.g. on rename).
+  static Uint8List headerBytes(RecordingHeader header) {
+    final h = utf8.encode(jsonEncode(header.toJson()));
+    final out = Uint8List(8 + h.length);
+    out.setAll(0, Pbr.magic);
+    ByteData.sublistView(out).setUint32(4, h.length, Endian.little);
+    out.setAll(8, h);
+    return out;
   }
 
   Duration get elapsed => _clock.elapsed;
@@ -86,8 +123,8 @@ final class RecordingWriter {
     final rec = ByteData(6)
       ..setUint32(0, _clock.elapsedMilliseconds, Endian.little)
       ..setUint16(4, packet.length, Endian.little);
-    _sink.add(rec.buffer.asUint8List());
-    _sink.add(packet);
+    _out.add(rec.buffer.asUint8List());
+    _out.add(packet);
     packets++;
     samples += packet[2];
     bytes += 6 + packet.length;
@@ -97,8 +134,7 @@ final class RecordingWriter {
     if (_closed) return;
     _closed = true;
     _clock.stop();
-    await _sink.flush();
-    await _sink.close();
+    await _out.close();
   }
 }
 
