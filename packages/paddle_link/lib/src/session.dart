@@ -10,6 +10,7 @@ import 'node.dart';
 import 'protocol.dart';
 import 'reading.dart';
 import 'recording.dart';
+import 'shake.dart';
 import 'transport.dart';
 
 /// One connected board: data streams, parameters, calibration, phone-side
@@ -86,6 +87,7 @@ final class PaddleSession extends ChangeNotifier {
   /// Whether the board is a hub (its `link` line says so).
   bool get isHub => link?.role == 'hub';
   final BoardClock _clock = BoardClock();
+  final AngularAccel _dw = AngularAccel();
 
   /// Every decoded sample, raw counts, in arrival order.
   Stream<PaddleSample> get samples => _samples.stream;
@@ -160,11 +162,14 @@ final class PaddleSession extends ChangeNotifier {
       gaps.accept(x.seq);
       live.add(x);
       final tUs = _clock.toMicros(x.tUs);
+      final dw = _dw.next(x, tUs, scales);
       if (wantSamples) _samples.add(x);
-      if (wantReadings) _readings.add(PaddleReading.of(x, tUs, scales, calibration));
+      if (wantReadings) _readings.add(PaddleReading.of(x, tUs, scales, calibration, dwRad: dw));
+      final cal = calibration;
+      if (cal != null && identical(x, s.last)) {
+        latestOutputs = cal.applySample(x, scales.hallRangeMt, scales: scales, dwRad: dw) ?? latestOutputs;
+      }
     }
-    final cal = calibration;
-    if (cal != null && s.isNotEmpty) latestOutputs = cal.applySample(s.last, scales.hallRangeMt) ?? latestOutputs;
     received += s.length;
     _rxInWindow += s.length;
     _dirty = true;
@@ -346,13 +351,45 @@ final class PaddleSession extends ChangeNotifier {
   }
 
   // ------------------------------------------------------------ paddle_node
+  /// `cal show`: the reply runs to the active block's `b0` line, then (newer
+  /// firmware) the shake lines and maybe an unsaved edit block; all lines
+  /// arriving within [tail] after `b0` are kept.
+  Future<PaddleCalibration?> _calShow({Duration tail = const Duration(milliseconds: 200)}) async {
+    final got = <String>[];
+    final sub = console.lines.listen(got.add);
+    try {
+      await console.ask('cal show', until: (l) => l.trim().startsWith('b0 '));
+      await Future<void>.delayed(tail);
+    } finally {
+      unawaited(sub.cancel());
+    }
+    final c = PaddleCalibration.parseShow(got);
+    return c != null && c.valid ? c : null;
+  }
+
   /// Reads the active calibration's numbers with `cal show`.
   Future<bool> refreshCalibration() => _guard(() async {
-    final lines = await console.ask('cal show', until: (l) => l.trim().startsWith('b0 '));
-    // An unsaved edit block may follow the active one; let it pass.
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    final c = PaddleCalibration.parseShow(lines);
-    calibration = c != null && c.valid ? c : null;
+    calibration = await _calShow();
+  });
+
+  /// Stores shake compensation terms (from [ShakeFit]) in the board's
+  /// calibration, keeping its matrix and zero point, and saves it. Needs
+  /// paddle_node firmware with `cal acck/dwk/aref`.
+  Future<bool> writeShakeCompensation(List<double> ka, List<double> kw, List<double> aref) => _guard(() async {
+    if (recording) throw const PaddleCommandException('cal', '录制中不能改校准，先停止录制');
+    for (final cmd in PaddleCalibration.shakeCommands(ka, kw, aref)) {
+      _log('→ $cmd');
+      try {
+        await console.ask(cmd);
+      } on PaddleCommandException catch (e) {
+        if (cmd.startsWith('cal acck') && e.reply.contains('try help')) {
+          throw const PaddleCommandException('cal acck', '板子固件还不支持晃动补偿，需要更新节点固件');
+        }
+        rethrow;
+      }
+    }
+    _applyStatus(await console.statusLines());
+    calibration = await _calShow();
   });
 
   /// Re-zeros the calibration after (re)mounting: the board averages the Hall
@@ -369,9 +406,7 @@ final class PaddleSession extends ChangeNotifier {
     final last = lines.last;
     if (!last.startsWith('cal zero saved')) throw PaddleCommandException('cal zero', last);
     _applyStatus(await console.statusLines());
-    final c = PaddleCalibration.parseShow(await console.ask('cal show', until: (l) => l.trim().startsWith('b0 ')));
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    calibration = c != null && c.valid ? c : null;
+    calibration = await _calShow();
   });
 
   /// Makes [cal] the board's saved, active calibration.
@@ -382,9 +417,7 @@ final class PaddleSession extends ChangeNotifier {
       await console.ask(cmd);
     }
     _applyStatus(await console.statusLines());
-    final c = PaddleCalibration.parseShow(await console.ask('cal show', until: (l) => l.trim().startsWith('b0 ')));
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    calibration = c != null && c.valid ? c : null;
+    calibration = await _calShow();
   });
 
   /// RGB LED chain on D5 (paddle_node 0.4.1+): every LED to [c] (all off for

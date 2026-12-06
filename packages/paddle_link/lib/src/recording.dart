@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -5,6 +6,7 @@ import 'util.dart';
 import 'config.dart';
 import 'node.dart';
 import 'protocol.dart';
+import 'shake.dart';
 
 /// Phone-side recording file (PBR1): the DATA notifications exactly as they
 /// arrived, so nothing is lost or re-quantized.
@@ -235,7 +237,15 @@ final class RecordingData {
         '${cal.unit.isEmpty ? '' : ' in ${cal.unit}'}',
       );
     }
-    out.writeln(['t_s', 'seq', ...Channels.csvNames, 'hall_crc_ok', 'hall_temp_C', ...outCols].join(','));
+    final shake = cal != null && cal.hasShake;
+    if (shake) {
+      out.writeln('# shake compensation: hall_comp = B - KA (a - AREF) - KW dw/dt (outputs use hall_comp)');
+    }
+    out.writeln([
+      't_s', 'seq', ...Channels.csvNames, 'hall_crc_ok', 'hall_temp_C',
+      if (shake) ...['hall_comp_x_mT', 'hall_comp_y_mT', 'hall_comp_z_mT'],
+      ...outCols,
+    ].join(','));
     final s = c.scales;
     final hallUt = s.hall * 1000;
     final k = List.generate(12, s.factor);
@@ -254,9 +264,18 @@ final class RecordingData {
       row.write(',');
       if (hasTemp(i)) row.write(PaddleSample.hallTempC(temp[i]).toStringAsFixed(2));
       if (cal != null) {
-        final o = has(0, i) && has(1, i) && has(2, i)
-            ? cal.apply([for (var ch = 0; ch < 3; ch++) raw[ch * length + i] * hallUt], tempC(i))
-            : null;
+        final hasB = has(0, i) && has(1, i) && has(2, i);
+        final b = hasB ? [for (var ch = 0; ch < 3; ch++) raw[ch * length + i] * hallUt] : null;
+        final acc = has(3, i) && has(4, i) && has(5, i) ? [for (var ch = 3; ch < 6; ch++) raw[ch * length + i] * s.acc] : null;
+        final dw = _dw(i, s);
+        if (shake) {
+          final bc = b == null || acc == null ? null : cal.compensate(b, acc, dw);
+          for (var a = 0; a < 3; a++) {
+            row.write(',');
+            if (bc != null) row.write((bc[a] / 1000).toStringAsFixed(4));
+          }
+        }
+        final o = b == null ? null : cal.apply(b, tempC(i), accG: acc, dwRad: dw);
         for (var k = 0; k < outCols.length; k++) {
           row.write(',');
           if (o != null) row.write(o[k].toStringAsPrecision(6));
@@ -264,6 +283,17 @@ final class RecordingData {
       }
       out.writeln(row);
     }
+  }
+
+  /// Angular acceleration at sample [i] (rad/s², backward difference as on
+  /// the board); zeros at the start, after a gap or with a saturated gyro.
+  List<double> _dw(int i, Scales s) {
+    if (i == 0) return AngularAccel.zero;
+    final dt = t[i] - t[i - 1];
+    if (dt <= 0 || dt > 0.05) return AngularAccel.zero;
+    bool ok(int ch, int j) => has(ch, j) && rawAt(ch, j).abs() < gyroSatCounts;
+    final f = s.gyro * math.pi / 180 / dt;
+    return [for (var ch = 6; ch < 9; ch++) ok(ch, i) && ok(ch, i - 1) ? (rawAt(ch, i) - rawAt(ch, i - 1)) * f : 0.0];
   }
 
   static String _fmt(double v, int ch) => v.toStringAsFixed(

@@ -1,3 +1,4 @@
+import 'config.dart';
 import 'protocol.dart';
 
 /// Which firmware a board runs, from its BLE name (and, once connected, the
@@ -134,7 +135,11 @@ final class CalSummary {
 ///   out[i] = Σj M[i][j] · (B[j] − B0[j] − TC[j] · (T − TREF))
 ///
 /// B is the Hall field in µT, T the Hall chip temperature in °C. Rows whose
-/// M entries are all zero are unused.
+/// M entries are all zero are unused. With shake compensation (paddle_node
+/// with `cal acck/dwk/aref`), B is first corrected for the acceleration a (g)
+/// and angular acceleration dω/dt (rad/s²), see shake.dart:
+///
+///   B ← B − KA · (a − AREF) − KW · dω/dt
 final class PaddleCalibration {
   static const rows = 3;
 
@@ -150,6 +155,10 @@ final class PaddleCalibration {
   final List<double> b0, tc;
   final double tref;
 
+  /// Shake compensation, row-major (Hall x/y/z × x/y/z): KA µT/g, KW µT per
+  /// rad/s²; AREF the acceleration (g) when B0 was taken. Zeros = none.
+  final List<double> ka, kw, aref;
+
   const PaddleCalibration({
     this.valid = true,
     this.id = 0,
@@ -159,7 +168,27 @@ final class PaddleCalibration {
     this.b0 = const [0, 0, 0],
     this.tc = const [0, 0, 0],
     this.tref = 25,
+    this.ka = const [0, 0, 0, 0, 0, 0, 0, 0, 0],
+    this.kw = const [0, 0, 0, 0, 0, 0, 0, 0, 0],
+    this.aref = const [0, 0, 0],
   });
+
+  /// Has shake compensation terms.
+  bool get hasShake => ka.any((v) => v != 0) || kw.any((v) => v != 0);
+
+  /// [bUt] corrected for acceleration [accG] (g) and angular acceleration
+  /// [dwRad] (rad/s²); unchanged without shake terms or a missing input.
+  List<double> compensate(List<double> bUt, List<double>? accG, List<double>? dwRad) {
+    if (!hasShake || accG == null) return bUt;
+    final da = [for (var j = 0; j < 3; j++) accG[j] - aref[j]];
+    final dw = dwRad ?? const [0.0, 0.0, 0.0];
+    return [
+      for (var i = 0; i < 3; i++)
+        bUt[i] -
+            ka[3 * i] * da[0] - ka[3 * i + 1] * da[1] - ka[3 * i + 2] * da[2] -
+            kw[3 * i] * dw[0] - kw[3 * i + 1] * dw[1] - kw[3 * i + 2] * dw[2],
+    ];
+  }
 
   bool rowUsed(int i) => m[3 * i] != 0 || m[3 * i + 1] != 0 || m[3 * i + 2] != 0;
 
@@ -174,22 +203,46 @@ final class PaddleCalibration {
 
   /// Outputs of the used rows for a Hall field [bUt] (µT, x y z). With
   /// [tempC] null the temperature term is left out, as on the board.
-  List<double> apply(List<double> bUt, double? tempC) {
-    final d = [for (var j = 0; j < 3; j++) bUt[j] - b0[j] - (tempC == null ? 0 : tc[j] * (tempC - tref))];
+  /// [accG] / [dwRad]: for shake compensation (left out when null).
+  List<double> apply(List<double> bUt, double? tempC, {List<double>? accG, List<double>? dwRad}) {
+    final b = compensate(bUt, accG, dwRad);
+    final d = [for (var j = 0; j < 3; j++) b[j] - b0[j] - (tempC == null ? 0 : tc[j] * (tempC - tref))];
     return [for (final i in usedRows) m[3 * i] * d[0] + m[3 * i + 1] * d[1] + m[3 * i + 2] * d[2]];
   }
 
   /// Outputs for one sample, or null when it lacks a Hall axis. [hallRangeMt]
-  /// converts the raw codes (code · range / 32768 mT).
-  List<double>? applySample(PaddleSample s, int hallRangeMt) {
+  /// converts the raw codes (code · range / 32768 mT). [scales] and [dwRad]
+  /// (from [AngularAccel]) enable the shake compensation.
+  List<double>? applySample(PaddleSample s, int hallRangeMt, {Scales? scales, List<double>? dwRad}) {
+    final b = hallUt(s, hallRangeMt);
+    if (b == null) return null;
+    return apply(b, s.tempC, accG: scales == null ? null : accOf(s, scales), dwRad: dwRad);
+  }
+
+  /// Shake-compensated Hall field (µT) of one sample, or null when it lacks
+  /// a Hall or accelerometer axis.
+  List<double>? compensateSample(PaddleSample s, Scales scales, List<double>? dwRad) {
+    final b = hallUt(s, scales.hallRangeMt), a = accOf(s, scales);
+    if (b == null || a == null) return null;
+    return compensate(b, a, dwRad);
+  }
+
+  static List<double>? hallUt(PaddleSample s, int hallRangeMt) {
     if (!s.has(0) || !s.has(1) || !s.has(2)) return null;
     final k = hallRangeMt * 1000 / 32768.0;
-    return apply([s.raw[0] * k, s.raw[1] * k, s.raw[2] * k], s.tempC);
+    return [s.raw[0] * k, s.raw[1] * k, s.raw[2] * k];
+  }
+
+  static List<double>? accOf(PaddleSample s, Scales k) {
+    if (!s.has(3) || !s.has(4) || !s.has(5)) return null;
+    return [s.raw[3] * k.acc, s.raw[4] * k.acc, s.raw[5] * k.acc];
   }
 
   static final _head = RegExp(r'^active: (valid|not saved), id (\d+), unit (\S+)');
   static final _row = RegExp(r'^m (\d) (\S+): (\S+) (\S+) (\S+)$');
   static final _b0 = RegExp(r'^b0 (\S+) (\S+) (\S+) uT, tc (\S+) (\S+) (\S+) uT/C, tref (\S+) C');
+  static final _k = RegExp(r'^(acck|dwk) (\d): (\S+) (\S+) (\S+)$');
+  static final _aref = RegExp(r'^aref (\S+) (\S+) (\S+) g$');
 
   /// Parses the `active:` block of `cal show`; null if it is missing.
   static PaddleCalibration? parseShow(Iterable<String> lines) {
@@ -200,8 +253,31 @@ final class PaddleCalibration {
     final m = List<double>.filled(9, 0);
     List<double>? b0, tc;
     var tref = 25.0;
+    final ka = List<double>.filled(9, 0), kw = List<double>.filled(9, 0);
+    var aref = const <double>[0, 0, 0];
+    var shakeLines = false; // right after b0: acck/dwk/aref lines (newer firmware)
     for (final raw in lines) {
       final l = raw.trim();
+      if (shakeLines) {
+        final k = _k.firstMatch(l);
+        if (k != null) {
+          final i = int.parse(k[2]!);
+          if (i < rows) {
+            final dst = k[1] == 'acck' ? ka : kw;
+            for (var j = 0; j < 3; j++) {
+              dst[3 * i + j] = double.tryParse(k[3 + j]!) ?? 0;
+            }
+          }
+          continue;
+        }
+        final a = _aref.firstMatch(l);
+        if (a != null) {
+          aref = [for (var j = 0; j < 3; j++) double.tryParse(a[1 + j]!) ?? 0];
+          shakeLines = false;
+          continue;
+        }
+        shakeLines = false;
+      }
       final h = _head.firstMatch(l);
       if (h != null) {
         inActive = sawHead = true;
@@ -226,7 +302,8 @@ final class PaddleCalibration {
         b0 = [for (var j = 0; j < 3; j++) double.tryParse(b[1 + j]!) ?? 0];
         tc = [for (var j = 0; j < 3; j++) double.tryParse(b[4 + j]!) ?? 0];
         tref = double.tryParse(b[7]!) ?? 25;
-        inActive = false; // the block ends here; an "edit" block may follow
+        inActive = false; // the block ends here (or after aref); an "edit" block may follow
+        shakeLines = true;
       }
     }
     if (!sawHead || b0 == null) return null;
@@ -239,7 +316,27 @@ final class PaddleCalibration {
       b0: List.unmodifiable(b0),
       tc: List.unmodifiable(tc!),
       tref: tref,
+      ka: List.unmodifiable(ka),
+      kw: List.unmodifiable(kw),
+      aref: List.unmodifiable(aref),
     );
+  }
+
+  /// Commands that set only the shake terms (keeps M, B0, TC; ends with
+  /// `cal save`).
+  static List<String> shakeCommands(List<double> ka, List<double> kw, List<double> aref) => [
+    for (var i = 0; i < rows; i++) 'cal acck $i ${_g(ka[3 * i])} ${_g(ka[3 * i + 1])} ${_g(ka[3 * i + 2])}',
+    for (var i = 0; i < rows; i++) 'cal dwk $i ${_g(kw[3 * i])} ${_g(kw[3 * i + 1])} ${_g(kw[3 * i + 2])}',
+    'cal aref ${aref.map(_g).join(' ')}',
+    'cal save',
+  ];
+
+  static String _g(double v) {
+    final t = v.toStringAsPrecision(6);
+    final e = t.indexOf('e');
+    var mant = e < 0 ? t : t.substring(0, e);
+    if (mant.contains('.')) mant = mant.replaceFirst(RegExp(r'\.?0+$'), '');
+    return e < 0 ? mant : mant + t.substring(e);
   }
 
   /// Console commands that make this the board's active calibration (ends
@@ -254,12 +351,21 @@ final class PaddleCalibration {
       if (names[i].isNotEmpty) 'cal name $i ${names[i]}',
     if (unit.isNotEmpty) 'cal unit $unit',
     'cal id $id',
-    'cal save',
+    if (hasShake) ...shakeCommands(ka, kw, aref) else 'cal save',
   ];
 
   static String _n(double v) => v == v.roundToDouble() && v.abs() < 1e15 ? v.toInt().toString() : '$v';
 
-  Map<String, Object> toJson() => {'id': id, 'names': names, 'unit': unit, 'm': m, 'b0': b0, 'tc': tc, 'tref': tref};
+  Map<String, Object> toJson() => {
+    'id': id,
+    'names': names,
+    'unit': unit,
+    'm': m,
+    'b0': b0,
+    'tc': tc,
+    'tref': tref,
+    if (hasShake) ...{'ka': ka, 'kw': kw, 'aref': aref},
+  };
 
   static PaddleCalibration fromJson(Map<String, Object?> j) {
     List<double> list(String k, int n) {
@@ -276,6 +382,9 @@ final class PaddleCalibration {
       b0: list('b0', 3),
       tc: list('tc', 3),
       tref: (j['tref'] as num?)?.toDouble() ?? 25,
+      ka: list('ka', 9),
+      kw: list('kw', 9),
+      aref: list('aref', 3),
     );
   }
 }
