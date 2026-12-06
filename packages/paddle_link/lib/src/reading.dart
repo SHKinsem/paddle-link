@@ -31,6 +31,10 @@ final class PaddleReading {
   /// board has a calibration and the sample has all three Hall axes.
   final List<double>? outputs;
 
+  /// Hall field x y z in µT with the shake compensation applied, when the
+  /// calibration has shake terms (see shake.dart); otherwise null.
+  final List<double>? hallCompUt;
+
   final PaddleSample sample;
 
   const PaddleReading({
@@ -43,11 +47,15 @@ final class PaddleReading {
     required this.tempC,
     required this.outputs,
     required this.sample,
+    this.hallCompUt,
   });
 
   double get tSeconds => tUs / 1e6;
 
-  static PaddleReading of(PaddleSample s, int tUs, Scales k, PaddleCalibration? cal) {
+  /// [dwRad]: angular acceleration from [AngularAccel], for the shake
+  /// compensation.
+  static PaddleReading of(PaddleSample s, int tUs, Scales k, PaddleCalibration? cal, {List<double>? dwRad}) {
+    final c = cal != null && cal.valid ? cal : null;
     List<double?> group(int base) => [for (var c = base; c < base + 3; c++) s.has(c) ? s.raw[c] * k.factor(c) : null];
     return PaddleReading(
       seq: s.seq,
@@ -57,7 +65,8 @@ final class PaddleReading {
       gyroDps: group(6),
       magUt: group(9),
       tempC: s.tempC,
-      outputs: cal != null && cal.valid ? cal.applySample(s, k.hallRangeMt) : null,
+      outputs: c?.applySample(s, k.hallRangeMt, scales: k, dwRad: dwRad),
+      hallCompUt: c != null && c.hasShake ? c.compensateSample(s, k, dwRad) : null,
       sample: s,
     );
   }

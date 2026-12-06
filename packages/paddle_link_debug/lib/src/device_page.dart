@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:paddle_link/paddle_link.dart';
 import 'chart.dart';
 import 'recordings_page.dart';
+import 'shake_page.dart';
 import 'store.dart';
 
 class PaddleDevicePage extends StatefulWidget {
@@ -951,10 +953,31 @@ abstract final class NodeSection {
             ],
           ),
         ),
+      if (n != null)
+        ListTile(
+          dense: true,
+          leading: const Icon(Icons.vibration),
+          title: Text(cal != null && cal.hasShake ? '晃动补偿：已开启' : '晃动补偿：没有'),
+          subtitle: Text(
+            cal != null && cal.hasShake
+                ? '霍尔读数实时扣掉甩动造成的部分（Z 每 g ${_perG(cal.ka, 2)} µT）'
+                : '空桨甩 20 秒，测出甩动对霍尔读数的影响并写进板子（需要节点固件 0.7.6+）',
+          ),
+          trailing: TextButton(
+            onPressed: locked
+                ? null
+                : () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ShakeCalPage(session: s))),
+            child: const Text('晃动校准'),
+          ),
+        ),
       if (cs != null && cs.valid && (s.config.hallAxes != 'xyz' || !s.config.hallOn))
         ListTile(dense: true, title: Text('取零点需要霍尔开启且三轴都转换（hallaxes xyz）', style: err)),
     ];
   }
+
+  /// Size of one Hall row of KA (µT per g of acceleration in any direction).
+  static String _perG(List<double> ka, int row) =>
+      math.sqrt([for (var j = 0; j < 3; j++) ka[3 * row + j] * ka[3 * row + j]].reduce((a, b) => a + b)).toStringAsFixed(0);
 
   static Future<bool> _confirm(BuildContext context, String title, String body) async =>
       await showDialog<bool>(

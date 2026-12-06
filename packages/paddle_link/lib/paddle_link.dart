@@ -18,5 +18,6 @@ export 'src/node.dart';
 export 'src/reading.dart';
 export 'src/recording.dart';
 export 'src/session.dart';
+export 'src/shake.dart';
 export 'src/signal.dart';
 export 'src/transport.dart';
